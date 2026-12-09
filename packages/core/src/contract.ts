@@ -1,0 +1,234 @@
+/**
+ * Reads a decision's input contract into a form.
+ *
+ * The contract is the draft-07 JSON Schema on the decision's input node, published with the
+ * release (youmssi/donka, docs/artifact-format.md#input-contracts). Studio keeps presentation
+ * hints beside the standard keywords under `x-donka`:
+ *
+ * - on a field: `label` and `help` as `{ "en": …, "fr": … }`, and `options`, a label per allowed
+ *   value (`{ "public": { "en": "Public sector", "fr": "Secteur public" } }`);
+ * - on the root: `form.steps`, the order of questions as steps
+ *   (`[{ "title": { "en": …, "fr": … }, "fields": ["applicant.age", …] }]`).
+ *
+ * Nothing here is configured twice: every field, type, bound and allowed value is the
+ * contract's own, so a form cannot accept what the Runtime would refuse.
+ */
+
+export const LOCALES = ['en', 'fr'] as const;
+export type Locale = (typeof LOCALES)[number];
+
+export interface Texts {
+  en: string;
+  fr: string;
+}
+
+export type FieldType = 'string' | 'number' | 'integer' | 'boolean';
+
+export interface Option {
+  value: string | number;
+  label: Texts;
+}
+
+export interface FormField {
+  /** Dotted path from the request's root (`applicant.age`). */
+  path: string;
+  type: FieldType;
+  required: boolean;
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  format?: 'date' | 'email';
+  /** Allowed values with their labels; empty means any value of the type. */
+  options: Option[];
+  label: Texts;
+  help: Texts;
+  /** Personal data: the self-service mode never asks for a field marked `identifier`. */
+  pii: boolean;
+  identifier: boolean;
+}
+
+export interface FormStep {
+  title: Texts;
+  fields: string[];
+}
+
+export interface Form {
+  fields: FormField[];
+  steps: FormStep[];
+  /** Optional fields the form cannot draw (arrays, nested choices); listed, never dropped silently. */
+  unsupported: string[];
+  /** The contract itself, which answers are validated against. */
+  schema: Record<string, unknown>;
+}
+
+export class ContractError extends Error {
+  override name = 'ContractError';
+}
+
+type Json = Record<string, unknown>;
+
+const HINTS = 'x-donka';
+const SCALARS = new Set<string>(['string', 'number', 'integer', 'boolean']);
+
+function isObject(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hints(schema: Json): Json {
+  const value = schema[HINTS];
+  return isObject(value) ? value : {};
+}
+
+function texts(value: unknown, fallback = ''): Texts {
+  if (typeof value === 'string') {
+    return { en: value, fr: value };
+  }
+  if (isObject(value)) {
+    const en = typeof value.en === 'string' ? value.en : '';
+    const fr = typeof value.fr === 'string' ? value.fr : '';
+    return { en: en || fr || fallback, fr: fr || en || fallback };
+  }
+  return { en: fallback, fr: fallback };
+}
+
+/** The text in a locale, falling back to the other one. */
+export function text(value: Texts, locale: Locale): string {
+  return value[locale] || value[locale === 'en' ? 'fr' : 'en'];
+}
+
+function number(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function field(path: string, schema: Json, required: boolean): FormField | null {
+  const type = schema.type;
+  if (typeof type !== 'string' || !SCALARS.has(type)) {
+    return null;
+  }
+  const hint = hints(schema);
+  const labels = isObject(hint.options) ? hint.options : {};
+  const values = Array.isArray(schema.enum) ? schema.enum : [];
+  if (values.some((value) => typeof value !== 'string' && typeof value !== 'number')) {
+    return null;
+  }
+  const options = (values as (string | number)[]).map((value) => ({
+    value,
+    label: texts(labels[String(value)], String(value)),
+  }));
+  const format = schema.format === 'date' || schema.format === 'email' ? schema.format : undefined;
+  const leaf = path.split('.').at(-1) ?? path;
+  return {
+    path,
+    type: type as FieldType,
+    required,
+    ...(number(schema.minimum) === undefined ? {} : { minimum: number(schema.minimum) }),
+    ...(number(schema.maximum) === undefined ? {} : { maximum: number(schema.maximum) }),
+    ...(number(schema.minLength) === undefined ? {} : { minLength: number(schema.minLength) }),
+    ...(number(schema.maxLength) === undefined ? {} : { maxLength: number(schema.maxLength) }),
+    ...(format ? { format } : {}),
+    options,
+    label: texts(hint.label ?? schema.title, leaf),
+    help: texts(hint.help ?? schema.description),
+    pii: hint.pii === true || hint.identifier === true,
+    identifier: hint.identifier === true,
+  };
+}
+
+interface Walk {
+  fields: FormField[];
+  groups: FormStep[];
+  unsupported: string[];
+}
+
+function walk(schema: Json, prefix: string, required: boolean, out: Walk, group: FormStep | null): void {
+  const properties = isObject(schema.properties) ? schema.properties : {};
+  const requiredKeys = new Set(Array.isArray(schema.required) ? schema.required : []);
+  for (const [key, child] of Object.entries(properties)) {
+    const path = prefix ? `${prefix}.${key}` : key;
+    const childRequired = required && requiredKeys.has(key);
+    if (!isObject(child)) {
+      throw new ContractError(`${path}: the contract describes this field with something other than a schema`);
+    }
+    if (child.type === 'object') {
+      const own: FormStep = { title: texts(hints(child).label ?? child.title, key), fields: [] };
+      if (group === null) {
+        out.groups.push(own);
+      }
+      walk(child, path, childRequired, out, group ?? own);
+      continue;
+    }
+    const drawn = field(path, child, childRequired);
+    if (drawn === null) {
+      if (childRequired) {
+        throw new ContractError(
+          `${path}: a required field of a kind a form cannot draw (${JSON.stringify(child.type)})`,
+        );
+      }
+      out.unsupported.push(path);
+      continue;
+    }
+    out.fields.push(drawn);
+    if (group === null) {
+      const lone: FormStep = { title: drawn.label, fields: [] };
+      out.groups.push(lone);
+      lone.fields.push(path);
+    } else {
+      group.fields.push(path);
+    }
+  }
+}
+
+function declaredSteps(root: Json, known: Set<string>): FormStep[] | null {
+  const form = hints(root).form;
+  if (!isObject(form) || !Array.isArray(form.steps)) {
+    return null;
+  }
+  const seen = new Set<string>();
+  const steps = form.steps.map((step, index) => {
+    if (!isObject(step) || !Array.isArray(step.fields)) {
+      throw new ContractError(`form step ${index + 1} has no list of fields`);
+    }
+    const fields = step.fields.map((path) => {
+      if (typeof path !== 'string' || !known.has(path)) {
+        throw new ContractError(
+          `form step ${index + 1} names ${JSON.stringify(path)}, which is not a field of the contract`,
+        );
+      }
+      if (seen.has(path)) {
+        throw new ContractError(`${path} appears in more than one form step`);
+      }
+      seen.add(path);
+      return path;
+    });
+    return { title: texts(step.title, `${index + 1}`), fields };
+  });
+  const rest = [...known].filter((path) => !seen.has(path));
+  if (rest.length > 0) {
+    steps.push({ title: { en: 'Other questions', fr: 'Autres questions' }, fields: rest });
+  }
+  return steps;
+}
+
+/** Reads a contract (as published, a JSON string, or already parsed) into a form. */
+export function readContract(contract: unknown): Form {
+  let schema: unknown = contract;
+  if (typeof contract === 'string') {
+    try {
+      schema = JSON.parse(contract);
+    } catch {
+      throw new ContractError('the contract is not valid JSON');
+    }
+  }
+  if (!isObject(schema) || (schema.type !== undefined && schema.type !== 'object')) {
+    throw new ContractError('the contract must describe an object');
+  }
+  const out: Walk = { fields: [], groups: [], unsupported: [] };
+  walk(schema, '', true, out, null);
+  if (out.fields.length === 0) {
+    throw new ContractError('the contract has no field a form can draw');
+  }
+  const known = new Set(out.fields.map((item) => item.path));
+  const steps = declaredSteps(schema, known) ?? out.groups.filter((step) => step.fields.length > 0);
+  return { fields: out.fields, steps, unsupported: out.unsupported, schema };
+}
