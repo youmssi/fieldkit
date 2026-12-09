@@ -12,7 +12,7 @@
     "format": "prettier . --check",
     "format:fix": "prettier . --write",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "pnpm --recursive exec tsc --noEmit -p .",
     "test": "pnpm --recursive test",
     "audit:security": "pnpm audit --audit-level high"
   },

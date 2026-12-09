@@ -65,4 +65,5 @@ CI (`.github/workflows/ci.yml`) runs the same commands and blocks the merge when
 
 ```
 packages/core/   @donka/fieldkit-core: contract → form (fields, steps, labels EN/FR), answer checks
+packages/react/  @donka/fieldkit-react: the step-by-step form (TanStack Form), messages EN/FR
 ```

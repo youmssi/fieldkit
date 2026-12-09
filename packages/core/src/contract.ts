@@ -232,3 +232,19 @@ export function readContract(contract: unknown): Form {
   const steps = declaredSteps(schema, known) ?? out.groups.filter((step) => step.fields.length > 0);
   return { fields: out.fields, steps, unsupported: out.unsupported, schema };
 }
+
+/**
+ * The form an anonymous applicant fills: fields that identify a person are left out (ADR-009).
+ * A contract that requires one cannot be offered in self-service.
+ */
+export function selfService(form: Form): Form {
+  const required = form.fields.filter((item) => item.identifier && item.required).map((item) => item.path);
+  if (required.length > 0) {
+    throw new ContractError(`self-service cannot ask for ${required.join(', ')}, which identify a person`);
+  }
+  const kept = new Set(form.fields.filter((item) => !item.identifier).map((item) => item.path));
+  const steps = form.steps
+    .map((step) => ({ ...step, fields: step.fields.filter((path) => kept.has(path)) }))
+    .filter((step) => step.fields.length > 0);
+  return { ...form, fields: form.fields.filter((item) => kept.has(item.path)), steps };
+}
