@@ -1,8 +1,6 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
     "noEmit": true,
     "strict": true,
     "skipLibCheck": true,
@@ -10,8 +8,8 @@
     "resolveJsonModule": true,
     "noUncheckedIndexedAccess": true,
     "allowImportingTsExtensions": true,
-    "verbatimModuleSyntax": true
-  },
-  "include": ["packages/*/src/**/*", "packages/*/test/**/*"],
-  "exclude": ["node_modules"]
+    "verbatimModuleSyntax": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler"
+  }
 }

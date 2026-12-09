@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
-import { ContractError, readContract, text } from '../src/index.ts';
+import { ContractError, readContract, selfService, text } from '../src/index.ts';
 
 // The input contract of Studio's retail-credit starter pack, as published with its release.
 const retail = readFileSync(new URL('fixtures/retail-credit.schema.json', import.meta.url), 'utf8');
@@ -132,5 +132,22 @@ describe('readContract', () => {
         ['amount', false, false],
       ],
     );
+  });
+
+  it('leaves identifying fields out of the self-service form, and refuses one it would need', () => {
+    const optional = readContract({
+      type: 'object',
+      properties: { phone: { type: 'string', 'x-donka': { identifier: true } }, amount: { type: 'number' } },
+    });
+    assert.deepEqual(
+      selfService(optional).steps.map((step) => step.fields),
+      [['amount']],
+    );
+    const required = readContract({
+      type: 'object',
+      required: ['phone'],
+      properties: { phone: { type: 'string', 'x-donka': { identifier: true } }, amount: { type: 'number' } },
+    });
+    assert.throws(() => selfService(required), /cannot ask for phone/);
   });
 });

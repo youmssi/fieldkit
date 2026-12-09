@@ -14,9 +14,10 @@ the work is story DNK-93.
 
 ## Packages
 
-| Package                | What it does                                                          |
-| ---------------------- | --------------------------------------------------------------------- |
-| `@donka/fieldkit-core` | Reads a contract into fields and steps, and checks answers against it |
+| Package                 | What it does                                                               |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `@donka/fieldkit-core`  | Reads a contract into fields and steps, and checks answers against it      |
+| `@donka/fieldkit-react` | The step-by-step form an applicant or an agent fills, in English or French |
 
 ## Development
 
