@@ -1,5 +1,5 @@
 import { readContract, selfService } from '@donka/fieldkit-core';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -64,15 +64,18 @@ describe('ContractForm', () => {
     await user.type(screen.getByLabelText('Salaire net mensuel'), '450 000');
     await user.click(screen.getByRole('button', { name: 'Suivant' }));
 
-    expect(screen.getByRole('heading', { name: 'Votre prêt' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Votre prêt' })).toHaveFocus();
     await user.type(screen.getByLabelText('Montant'), '2000000,5');
     await user.type(screen.getByLabelText('Durée en mois'), '24');
     await user.click(screen.getByRole('button', { name: 'Voir mon résultat' }));
 
-    expect(onSubmit).toHaveBeenCalledWith(
-      { sector: 'public', income: 450000, loan: { amount: 2000000.5, months: 24 } },
-      { sector: 'public', income: 450000, 'loan.amount': 2000000.5, 'loan.months': 24 },
-    );
+    // Submitting is asynchronous: the form's own submit handler runs after the click resolves.
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(
+        { sector: 'public', income: 450000, loan: { amount: 2000000.5, months: 24 } },
+        { sector: 'public', income: 450000, 'loan.amount': 2000000.5, 'loan.months': 24 },
+      );
+    });
   });
 
   it("keeps the applicant on a step until it passes the contract's checks, in their language", async () => {
