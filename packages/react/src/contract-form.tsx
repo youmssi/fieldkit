@@ -1,7 +1,7 @@
 import { check, checkStep, text, toRequest } from '@donka/fieldkit-core';
 import type { Answer, Answers, Form, FormField, Locale, Problem } from '@donka/fieldkit-core';
 import { useForm } from '@tanstack/react-form';
-import { useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import { MESSAGES, problemMessage } from './messages.ts';
 
@@ -39,10 +39,19 @@ export function ContractForm({ form, locale, onSubmit, initialAnswers = {}, onAn
   const current = form.steps[step];
   const last = step === form.steps.length - 1;
 
+  const moved = useRef(false);
+  // Focus the new step's heading as soon as it is shown, before anything can be typed into it:
+  // deferring it would send keystrokes already on their way to the heading instead of a field.
+  useEffect(() => {
+    if (moved.current) {
+      heading.current?.focus();
+    }
+  }, [step]);
+
   function show(next: number, found: Problem[]) {
+    moved.current = true;
     setProblems(found);
     setStep(next);
-    requestAnimationFrame(() => heading.current?.focus());
   }
 
   async function advance() {

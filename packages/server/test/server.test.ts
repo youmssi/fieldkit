@@ -1,0 +1,278 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+
+import {
+  app,
+  clientAddress,
+  ConfigError,
+  contractIn,
+  limiter,
+  loadConfig,
+  referenceCode,
+  runtime,
+  type Config,
+  type Fetch,
+} from '../src/index.ts';
+
+const contract = {
+  type: 'object',
+  required: ['income', 'months'],
+  'x-donka': {
+    form: {
+      title: { en: 'Salary loan', fr: 'Prêt aux salariés' },
+      result: {
+        field: 'outcome',
+        values: {
+          approve: {
+            outcome: 'favourable',
+            text: { en: 'You look eligible.', fr: 'Vous semblez éligible.' },
+            documents: [{ en: 'Payslips', fr: 'Bulletins de paie' }],
+          },
+          decline: { outcome: 'unfavourable' },
+        },
+      },
+    },
+  },
+  properties: {
+    income: { type: 'number', minimum: 0 },
+    months: { type: 'integer', minimum: 1, maximum: 36 },
+    phone: { type: 'string', 'x-donka': { identifier: true } },
+  },
+};
+
+// The rules document the Runtime publishes at /api/rules/{project}.
+const rulesDocument = {
+  paths: {
+    '/evaluate/loans/salary.json': {
+      post: {
+        'x-gorules': { hasInputSchema: true },
+        requestBody: {
+          content: {
+            'application/json': { schema: { properties: { context: contract, trace: { type: 'boolean' } } } },
+          },
+        },
+      },
+    },
+  },
+};
+
+const config: Config = {
+  runtimeUrl: 'http://runtime.internal',
+  runtimeToken: 'dnk_rt_secret',
+  products: [{ key: 'salary-loan', project: 'credit', decision: 'loans/salary.json' }],
+  host: '127.0.0.1',
+  port: 8070,
+  rateLimit: 3,
+  trustedProxies: [],
+  contractTtlMs: 60_000,
+  runtimeTimeoutMs: 1_000,
+};
+
+interface Call {
+  url: string;
+  headers: Record<string, string>;
+  body: unknown;
+}
+
+function fakeRuntime(decide: (context: Record<string, unknown>) => Response | Promise<Response>) {
+  const calls: Call[] = [];
+  const fetcher: Fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+    calls.push({ url, headers, body });
+    if (url.endsWith('/api/rules/credit')) {
+      return Response.json(rulesDocument);
+    }
+    return decide((body as { context: Record<string, unknown> }).context);
+  };
+  return { calls, fetcher };
+}
+
+function server(decide: Parameters<typeof fakeRuntime>[0], overrides: Partial<Config> = {}) {
+  const fake = fakeRuntime(decide);
+  const merged = { ...config, ...overrides };
+  const logged: string[] = [];
+  const log = {
+    info: (message: string) => logged.push(message),
+    warn: (message: string) => logged.push(message),
+  };
+  const instance = app({ config: merged, runtime: runtime(merged, fake.fetcher), log, remote: () => '10.0.0.7' });
+  return { instance, calls: fake.calls, logged };
+}
+
+const decided = (outcome: string) =>
+  Response.json(
+    { details: { releaseId: 'r1' }, result: { outcome, reason: 'AML list match' } },
+    {
+      headers: { 'x-decision-id': 'd-1' },
+    },
+  );
+
+async function submit(
+  instance: ReturnType<typeof server>['instance'],
+  body: unknown,
+  headers: Record<string, string> = {},
+) {
+  return instance.request('/api/products/salary-loan/submissions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+}
+
+describe('fieldkit-server', () => {
+  it('lists products by the title the release publishes, and serves their contract', async () => {
+    const { instance } = server(() => decided('approve'));
+    assert.deepEqual(await (await instance.request('/api/products')).json(), {
+      products: [{ key: 'salary-loan', title: { en: 'Salary loan', fr: 'Prêt aux salariés' } }],
+    });
+    const served = await instance.request('/api/products/salary-loan/contract');
+    assert.equal(served.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await served.json(), { contract });
+    assert.equal((await instance.request('/api/products/other/contract')).status, 404);
+  });
+
+  it('asks the Runtime with its own token and returns only the published wording, with a reference', async () => {
+    const { instance, calls } = server(() => decided('approve'));
+    const response = await submit(instance, { answers: { income: 450000, months: 24 } });
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as Record<string, unknown>;
+    assert.match(String(body.reference), /^FK-[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+    assert.deepEqual(
+      { ...body, reference: undefined },
+      {
+        reference: undefined,
+        outcome: 'favourable',
+        text: { en: 'You look eligible.', fr: 'Vous semblez éligible.' },
+        documents: [{ en: 'Payslips', fr: 'Bulletins de paie' }],
+      },
+    );
+    const evaluation = calls.find((call) => call.url.includes('/evaluate/'));
+    assert.equal(evaluation?.url, 'http://runtime.internal/api/projects/credit/evaluate/loans/salary.json');
+    assert.equal(evaluation.headers['X-Access-Token'], 'dnk_rt_secret');
+    assert.equal(evaluation.headers['X-Donka-Reference'], body.reference);
+    assert.deepEqual(evaluation.body, { context: { income: 450000, months: 24 } });
+  });
+
+  it('never passes on a reason the decision returned', async () => {
+    const { instance } = server(() => decided('decline'));
+    const body = await (await submit(instance, { answers: { income: 1, months: 12 } })).text();
+    assert.equal(body.includes('AML'), false);
+    assert.equal((JSON.parse(body) as { outcome: string }).outcome, 'unfavourable');
+  });
+
+  it("refuses answers the contract refuses, and fields the applicant's form does not ask", async () => {
+    const { instance, calls } = server(() => decided('approve'));
+    const invalid = await submit(instance, { answers: { income: 10, months: 48 } });
+    assert.equal(invalid.status, 422);
+    assert.deepEqual(await invalid.json(), {
+      error: 'invalid_answers',
+      problems: [{ path: 'months', keyword: 'maximum' }],
+    });
+    assert.equal((await submit(instance, { answers: { income: 10, months: 12, phone: '620000000' } })).status, 400);
+    assert.equal((await submit(instance, { answers: { income: { nested: 1 } } })).status, 400);
+    assert.equal(
+      calls.some((call) => call.url.includes('/evaluate/')),
+      false,
+    );
+  });
+
+  it('refuses an automated submission that fills the hidden field', async () => {
+    const { instance, calls } = server(() => decided('approve'));
+    const response = await submit(instance, { answers: { income: 1, months: 1 }, website: 'http://spam' });
+    assert.equal(response.status, 400);
+    assert.equal(
+      calls.some((call) => call.url.includes('/evaluate/')),
+      false,
+    );
+  });
+
+  it('limits submissions per client and says when to retry', async () => {
+    const { instance } = server(() => decided('approve'));
+    for (let index = 0; index < 3; index += 1) {
+      assert.equal((await submit(instance, { answers: { income: 1, months: 1 } })).status, 200);
+    }
+    const limited = await submit(instance, { answers: { income: 1, months: 1 } });
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers.get('retry-after')) > 0);
+  });
+
+  it('keeps the answers safe and says so when the Runtime is down or refuses', async () => {
+    const down = server(() => new Response('', { status: 503 }));
+    assert.deepEqual(await (await submit(down.instance, { answers: { income: 1, months: 1 } })).json(), {
+      error: 'unavailable',
+    });
+    const refused = server(() => new Response('{}', { status: 422 }));
+    assert.equal((await submit(refused.instance, { answers: { income: 1, months: 1 } })).status, 422);
+  });
+});
+
+describe('contractIn', () => {
+  it('reads the declared contract, and nothing when the decision declares none', () => {
+    assert.deepEqual(contractIn(rulesDocument, 'loans/salary.json'), contract);
+    assert.equal(contractIn(rulesDocument, 'other.json'), null);
+    const undeclared = structuredClone(rulesDocument);
+    undeclared.paths['/evaluate/loans/salary.json'].post['x-gorules'].hasInputSchema = false;
+    assert.equal(contractIn(undeclared, 'loans/salary.json'), null);
+  });
+});
+
+describe('limits', () => {
+  it('reads the forwarded client only from a trusted proxy', () => {
+    assert.equal(clientAddress('10.0.0.1', '1.2.3.4', []), '10.0.0.1');
+    assert.equal(clientAddress('10.0.0.1', '1.2.3.4, 10.0.0.2', ['10.0.0.1', '10.0.0.2']), '1.2.3.4');
+  });
+
+  it('opens a new window after a minute', () => {
+    let now = 0;
+    const budget = limiter(1, () => now);
+    assert.equal(budget.take('a'), 0);
+    assert.equal(budget.take('a'), 60);
+    assert.equal(budget.take('b'), 0);
+    now = 60_000;
+    assert.equal(budget.take('a'), 0);
+  });
+
+  it('issues readable, distinct reference codes', () => {
+    const codes = new Set(Array.from({ length: 200 }, referenceCode));
+    assert.equal(codes.size, 200);
+    for (const code of codes) {
+      assert.match(code, /^FK-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
+    }
+  });
+});
+
+describe('loadConfig', () => {
+  const env = {
+    FIELDKIT_RUNTIME_URL: 'http://runtime:8080/',
+    FIELDKIT_RUNTIME_TOKEN: 'dnk_rt_x',
+    FIELDKIT_PRODUCTS: '[{"key":"salary-loan","project":"credit","decision":"salary.json"}]',
+  };
+
+  it('reads the settings with safe defaults: localhost, 20 submissions a minute', () => {
+    const loaded = loadConfig(env);
+    assert.equal(loaded.runtimeUrl, 'http://runtime:8080');
+    assert.equal(loaded.host, '127.0.0.1');
+    assert.equal(loaded.rateLimit, 20);
+    assert.deepEqual(loaded.trustedProxies, []);
+  });
+
+  it('reads the token from a file, never from both places', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'fieldkit-')), 'token');
+    writeFileSync(file, 'dnk_rt_from_file\n');
+    const withFile = { ...env, FIELDKIT_RUNTIME_TOKEN: undefined, FIELDKIT_RUNTIME_TOKEN_FILE: file };
+    assert.equal(loadConfig(withFile).runtimeToken, 'dnk_rt_from_file');
+    assert.throws(() => loadConfig({ ...env, FIELDKIT_RUNTIME_TOKEN_FILE: file }), /not both/);
+  });
+
+  it('stops on a missing or malformed setting, naming it', () => {
+    assert.throws(() => loadConfig({ ...env, FIELDKIT_RUNTIME_URL: undefined }), ConfigError);
+    assert.throws(() => loadConfig({ ...env, FIELDKIT_PRODUCTS: '[{"key":"Bad Key"}]' }), /key/);
+    assert.throws(() => loadConfig({ ...env, FIELDKIT_RATE_LIMIT: '0' }), /FIELDKIT_RATE_LIMIT/);
+    assert.throws(() => loadConfig({ ...env, FIELDKIT_LISTEN: 'nowhere' }), /FIELDKIT_LISTEN/);
+  });
+});
