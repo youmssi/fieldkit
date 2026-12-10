@@ -47,7 +47,7 @@ interface Options {
 
 function server(submission: () => Response, options: Options = {}): Handler {
   return (url) => {
-    if (url === '/api/brand') {
+    if (url === '/api/brand' || url.startsWith('/api/brand?form=')) {
       return options.brand ? Response.json(options.brand) : new Response('', { status: 404 });
     }
     if (url === '/api/forms') return Response.json({ forms: options.list ?? [summary] });

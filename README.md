@@ -131,6 +131,22 @@ stays theirs. A form from Donka Studio or another tool opens read-only. Each cha
 | `GET`, `PUT`, `DELETE /api/workspaces/{workspace}/forms/{id}` | One form's draft; `PUT { contract, key? }` saves it, `409` when the key is taken |
 | `POST /api/workspaces/{workspace}/forms/{id}/publish`         | Publishes the draft as the next version; `422` lists what is missing             |
 
+### A workspace's brand
+
+A workspace's owners give its forms their own name, logo (SVG, PNG, WebP or JPEG up to 512 KB),
+main colour, font, corners and appearance on the account page. A preview shows the change in light
+and dark before it is saved, and refuses a colour people could not read (WCAG AA: 4.5:1 for button
+text, 3:1 against the page). Editors see it; only owners save it or go back to the installation's
+brand, and each change is audited. The workspace's forms then carry it (`/brand.css?form=<key>`);
+the portal's list keeps the installation's brand.
+
+| Route                                     | What it does                                                 |
+| ----------------------------------------- | ------------------------------------------------------------ |
+| `GET /api/workspaces/{id}/brand`          | The workspace's brand and logo, `null` while it uses none    |
+| `POST /api/workspaces/{id}/brand/preview` | The theme of a brand, for the preview; `422` with the reason |
+| `PUT /api/workspaces/{id}/brand`          | Saves `{ brand, logo }` (owners); a missing `logo` keeps it  |
+| `DELETE /api/workspaces/{id}/brand`       | Goes back to the installation's brand (owners)               |
+
 ### A form's responses
 
 Fieldkit keeps the responses to the forms built in its editor (DNK-98). A Donka form's

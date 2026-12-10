@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 
 import { ContractError, readContract } from '@donka/fieldkit-core';
 
-import { BrandError, FIELDKIT_BRAND, readBrand, type Brand } from './brand.ts';
+import { BrandError, FIELDKIT_BRAND, LOGO_MAX_BYTES, readBrand, type Brand } from './brand.ts';
 import { fileURLToPath } from 'node:url';
 
 /** A form drawn from a release published in Donka: its contract comes from the Runtime, which decides. */
@@ -396,7 +396,7 @@ function logo(env: Env): Config['logo'] {
   } catch {
     throw new ConfigError(`FIELDKIT_BRAND_LOGO_FILE: cannot read ${file}`);
   }
-  if (body.byteLength > 512 * 1024) {
+  if (body.byteLength > LOGO_MAX_BYTES) {
     throw new ConfigError('FIELDKIT_BRAND_LOGO_FILE: at most 512 KB');
   }
   return { body, type };

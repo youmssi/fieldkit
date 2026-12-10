@@ -42,6 +42,14 @@ create table if not exists fieldkit_responses (
   answers jsonb not null
 );
 create index if not exists fieldkit_responses_form on fieldkit_responses (form, received_at desc);
+create table if not exists fieldkit_brands (
+  workspace text primary key,
+  brand jsonb not null,
+  logo bytea,
+  logo_type text,
+  updated_at timestamptz not null default now(),
+  updated_by text
+);
 `;
 
 /** How long a form keeps its responses, in days: 12 months unless its owners choose otherwise. */
@@ -87,6 +95,12 @@ export interface StoredResponse {
 }
 
 /** Which responses to read: received between two days (inclusive), or whose reference contains a text. */
+/** A workspace's own brand (DNK-100), kept as the server reads it: see `readBrand`. */
+export interface StoredBrand {
+  brand: Json;
+  logo: { body: Uint8Array; type: string } | null;
+}
+
 export interface ResponseFilter {
   from?: string;
   to?: string;
@@ -172,6 +186,22 @@ left join lateral (
   select version, published_at from fieldkit_form_versions where form = f.id order by version desc limit 1
 ) v on true`;
 
+interface BrandRow {
+  brand: Json;
+  logo: Buffer | null;
+  logo_type: string | null;
+}
+
+function brandOf(row: BrandRow | undefined): StoredBrand | null {
+  if (row === undefined) {
+    return null;
+  }
+  return {
+    brand: row.brand,
+    logo: row.logo === null || row.logo_type === null ? null : { body: new Uint8Array(row.logo), type: row.logo_type },
+  };
+}
+
 export type Store = Awaited<ReturnType<typeof store>>;
 
 /**
@@ -222,6 +252,70 @@ export async function store(pool: pg.Pool) {
         [workspace, user],
       );
       return rows.some((row) => row.role.split(',').some((role) => role === 'owner' || role === 'editor'));
+    },
+
+    /** Whether the user owns the workspace: only owners change its brand. */
+    async isOwner(workspace: string, user: string): Promise<boolean> {
+      const { rows } = await pool.query<{ role: string }>(
+        'select role from member where "organizationId" = $1 and "userId" = $2',
+        [workspace, user],
+      );
+      return rows.some((row) => row.role.split(',').includes('owner'));
+    },
+
+    /** The workspace's brand, or `null` while it uses the installation's. */
+    async brand(workspace: string): Promise<StoredBrand | null> {
+      const { rows } = await pool.query<BrandRow>(
+        'select brand, logo, logo_type from fieldkit_brands where workspace = $1',
+        [workspace],
+      );
+      return brandOf(rows[0]);
+    },
+
+    /** The brand of the workspace a form belongs to, for its public page. */
+    async brandOfForm(key: string): Promise<StoredBrand | null> {
+      const { rows } = await pool.query<BrandRow>(
+        `select b.brand, b.logo, b.logo_type from fieldkit_brands b
+         join fieldkit_forms f on f.workspace = b.workspace where f.key = $1`,
+        [key],
+      );
+      return brandOf(rows[0]);
+    },
+
+    /** Sets the workspace's brand; `logo` `undefined` keeps the current one, `null` removes it. */
+    async saveBrand(
+      workspace: string,
+      actor: string,
+      brand: Json,
+      logo: StoredBrand['logo'] | undefined,
+    ): Promise<void> {
+      const keep = logo === undefined;
+      await pool.query(
+        `insert into fieldkit_brands (workspace, brand, logo, logo_type, updated_by) values ($1, $2, $3, $4, $5)
+         on conflict (workspace) do update set brand = excluded.brand, updated_at = now(), updated_by = excluded.updated_by,
+           logo = case when $6 then fieldkit_brands.logo else excluded.logo end,
+           logo_type = case when $6 then fieldkit_brands.logo_type else excluded.logo_type end`,
+        [workspace, brand, logo?.body ?? null, logo?.type ?? null, actor, keep],
+      );
+      await pool.query('insert into fieldkit_audit (actor, workspace, action, detail) values ($1, $2, $3, $4)', [
+        actor,
+        workspace,
+        'workspace.brand',
+        { logo: keep ? 'kept' : logo === null ? 'none' : logo.type },
+      ]);
+    },
+
+    /** Goes back to the installation's brand. */
+    async removeBrand(workspace: string, actor: string): Promise<void> {
+      const { rowCount } = await pool.query('delete from fieldkit_brands where workspace = $1', [workspace]);
+      if ((rowCount ?? 0) > 0) {
+        await pool.query('insert into fieldkit_audit (actor, workspace, action, detail) values ($1, $2, $3, $4)', [
+          actor,
+          workspace,
+          'workspace.brand.remove',
+          {},
+        ]);
+      }
     },
 
     async list(workspace: string): Promise<StoredSummary[]> {

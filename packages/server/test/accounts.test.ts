@@ -647,6 +647,86 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
     assert.ok(audit.rows.every((row) => row.actor !== null));
   });
 
+  it('lets a workspace owner set its brand after a preview, which its forms then carry (DNK-100)', async () => {
+    const owner = new Browser(server, '203.0.113.80');
+    await owner.call('/api/auth/sign-in/email', { email: 'amina@bank.example', password: 'a brand new long password' });
+    const workspace = String(
+      (await owner.call('/api/auth/organization/create', { name: 'Coopérative', slug: 'coop-1' })).json.id,
+    );
+    const brand_ = `/api/workspaces/${workspace}/brand`;
+    const draft = newDraft({ en: 'Join', fr: 'Adhérer' });
+    draft.pages[0]?.questions.push({ ...newQuestion('short', new Set()), label: { en: 'Name', fr: 'Nom' } });
+    const id = String(
+      (await owner.call(`/api/workspaces/${workspace}/forms`, { key: 'adherer', contract: contractOf(draft) })).json.id,
+    );
+    assert.equal((await owner.call(`/api/workspaces/${workspace}/forms/${id}/publish`, {})).status, 200);
+
+    // Until then the workspace and its forms use the installation's brand.
+    assert.deepEqual((await owner.call(brand_)).json, { brand: null, logo: null, owner: true });
+    assert.equal(await (await server.request('/brand.css?form=adherer')).text(), '');
+
+    // A preview shows a change inside the owner's page only, and names an unreadable colour.
+    const brand = { name: 'Coop Verte', primary: '#1b5e20', font: 'inter', radius: 0.5, appearance: 'light' };
+    const preview = await owner.call(`${brand_}/preview`, { brand });
+    assert.match(String(preview.json.css), /html \[data-brand-preview\] \{[^}]*--primary: #1b5e20;/);
+    assert.match(String(preview.json.css), /html \.dark\[data-brand-preview\] \{/);
+    const pale = await owner.call(`${brand_}/preview`, { brand: { ...brand, primary: '#ffff00' } });
+    assert.equal(pale.status, 422);
+    assert.match(String(pale.json.reason), /^primary: /);
+
+    // An editor sees and previews it; only an owner saves it.
+    const editor = new Browser(server, '203.0.113.81');
+    await editor.call('/api/auth/sign-in/email', { email: 'kofi@bank.example', password: 'kofi has a long password' });
+    const kofi = await signIn.pool.query<{ id: string }>(`select id from "user" where email = 'kofi@bank.example'`);
+    await signIn.pool.query(
+      `insert into member (id, "organizationId", "userId", role, "createdAt") values ('coop-editor', $1, $2, 'editor', now())`,
+      [workspace, kofi.rows[0]?.id],
+    );
+    assert.equal((await editor.call(brand_)).json.owner, false);
+    assert.equal((await editor.call(`${brand_}/preview`, { brand })).status, 200);
+    assert.equal((await editor.call(brand_, { brand }, 'en', 'PUT')).status, 403);
+    assert.equal((await editor.call(brand_, undefined, 'en', 'DELETE')).status, 403);
+
+    const svg = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64')}`;
+    assert.equal((await owner.call(brand_, { brand, logo: 'data:text/html;base64,PGI+' }, 'en', 'PUT')).status, 422);
+    const saved = await owner.call(brand_, { brand, logo: svg }, 'en', 'PUT');
+    assert.equal(saved.status, 200);
+    assert.deepEqual((await owner.call(brand_)).json.logo, svg);
+
+    // The form's page carries it; the rest of the portal keeps the installation's.
+    assert.deepEqual(await (await server.request('/api/brand?form=adherer')).json(), {
+      name: { en: 'Coop Verte', fr: 'Coop Verte' },
+      logo: '/brand/logo?form=adherer',
+      appearance: 'light',
+      headline: null,
+      consent: null,
+    });
+    assert.match(
+      await (await server.request('/brand.css?form=adherer')).text(),
+      /html:root \{[^}]*--primary: #1b5e20;/,
+    );
+    const logo = await server.request('/brand/logo?form=adherer');
+    assert.equal(logo.headers.get('content-type'), 'image/svg+xml');
+    assert.match(logo.headers.get('content-security-policy') ?? '', /sandbox/);
+    assert.equal(await (await server.request('/brand.css')).text(), '');
+    assert.equal(((await (await server.request('/api/brand')).json()) as { logo: unknown }).logo, null);
+
+    // Saving without a logo keeps it; going back to the installation's brand removes both.
+    assert.equal((await owner.call(brand_, { brand: { ...brand, radius: 1 } }, 'en', 'PUT')).status, 200);
+    assert.deepEqual((await owner.call(brand_)).json.logo, svg);
+    assert.equal((await owner.call(brand_, undefined, 'en', 'DELETE')).status, 204);
+    assert.equal((await server.request('/brand/logo?form=adherer')).status, 404);
+
+    const audit = await signIn.pool.query<{ action: string }>(
+      `select action from fieldkit_audit where workspace = $1 and action like 'workspace.brand%' order by id`,
+      [workspace],
+    );
+    assert.deepEqual(
+      audit.rows.map((row) => row.action),
+      ['workspace.brand', 'workspace.brand', 'workspace.brand.remove'],
+    );
+  });
+
   it('imports an XLSForm as a draft, listing what it leaves, and exports forms as XLSForm (DNK-72)', async () => {
     const owner = new Browser(server, '203.0.113.70');
     await owner.call('/api/auth/sign-in/email', { email: 'amina@bank.example', password: 'a brand new long password' });

@@ -23,7 +23,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { contract, forms, submit, type Decided, type FormSummary } from './api.ts';
 import { sections } from './catalogue.ts';
-import { applyAppearance, brand, FIELDKIT, type BrandSummary } from './brand.ts';
+import { applyAppearance, brand, FIELDKIT, pointBrandCss, type BrandSummary } from './brand.ts';
 import { embedded, pathOf, reportHeight, routeOf, type Route } from './route.ts';
 
 const WORDS = {
@@ -196,10 +196,12 @@ export function App() {
 
   useEffect(() => applyAppearance(identity.appearance), [identity.appearance]);
 
+  /** The form whose workspace's brand the page wears; `null` for the portal's own (DNK-100). */
+  const [branded, setBranded] = useState<string | null>(null);
   useEffect(() => {
-    // Once, when the page opens.
-    void brand().then(setIdentity);
-  }, []);
+    pointBrandCss(branded);
+    void brand(branded).then(setIdentity);
+  }, [branded]);
 
   useEffect(() => {
     if (!inFrame || page.current === null || window.parent === window) {
@@ -225,6 +227,7 @@ export function App() {
         ending: endingOf(served.contract),
       };
       setColour(colourOf(served.contract));
+      setBranded(summary.key);
       setScreen({ kind: 'intro', opened });
     } catch {
       setScreen({ kind: 'unavailable' });
@@ -234,6 +237,7 @@ export function App() {
   async function show(route: Route) {
     setNotice(null);
     setColour(null);
+    setBranded(null);
     setScreen({ kind: 'loading' });
     try {
       const list = await forms();
