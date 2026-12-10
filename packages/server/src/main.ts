@@ -7,6 +7,7 @@ import { accounts, smtpMailer } from './accounts.ts';
 import { app } from './app.ts';
 import { ConfigError, loadConfig } from './config.ts';
 import { runtime } from './runtime.ts';
+import { studio } from './studio.ts';
 import { store } from './stored.ts';
 import { webhooks } from './webhooks.ts';
 
@@ -58,6 +59,14 @@ try {
         ? null
         : webhooks(
             { secret: config.webhookSecret, delaysMs: config.webhookDelaysMs, timeoutMs: config.runtimeTimeoutMs },
+            log,
+          ),
+    studio:
+      config.studio === null
+        ? null
+        : studio(
+            // The first wait is the first attempt's, made while the respondent waits.
+            { ...config.studio, delaysMs: config.webhookDelaysMs.slice(1), timeoutMs: config.runtimeTimeoutMs },
             log,
           ),
     log,
