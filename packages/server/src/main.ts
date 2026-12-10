@@ -3,6 +3,7 @@
 import { serve } from '@hono/node-server';
 import { getConnInfo } from '@hono/node-server/conninfo';
 
+import { accounts, smtpMailer } from './accounts.ts';
 import { app } from './app.ts';
 import { ConfigError, loadConfig } from './config.ts';
 import { runtime } from './runtime.ts';
@@ -23,7 +24,10 @@ const log = {
 
 try {
   const config = loadConfig(process.env);
+  const signIn =
+    config.accounts === null ? null : await accounts(config.accounts, smtpMailer(config.accounts.mail), log);
   const server = app({
+    accounts: signIn,
     config,
     runtime:
       config.runtime === null

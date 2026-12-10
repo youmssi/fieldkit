@@ -1,4 +1,4 @@
-import { StrictMode } from 'react';
+import { lazy, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { App } from './app.tsx';
@@ -11,11 +11,20 @@ import '@fontsource/ibm-plex-sans/600.css';
 import '@fontsource-variable/source-serif-4/wght.css';
 import './styles.css';
 
+// Only form owners open their account: the people who answer never download it.
+const Account = lazy(() => import('./account.tsx').then((module) => ({ default: module.Account })));
+
 const root = document.getElementById('root');
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      <App />
+      {window.location.pathname.startsWith('/account') ? (
+        <Suspense fallback={null}>
+          <Account />
+        </Suspense>
+      ) : (
+        <App />
+      )}
     </StrictMode>,
   );
 }

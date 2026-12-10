@@ -101,6 +101,7 @@ const config: Config = {
   contractTtlMs: 60_000,
   runtimeTimeoutMs: 1_000,
   webDir: null,
+  accounts: null,
 };
 
 /** A project whose decisions Studio lists, or not, in the organisation's portal. */

@@ -18,6 +18,7 @@ import {
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 
+import type { Accounts } from './accounts.ts';
 import { brandCss } from './brand.ts';
 import type { Config, FormSetting } from './config.ts';
 import { clientAddress, limiter, referenceCode } from './limits.ts';
@@ -39,6 +40,8 @@ export interface Dependencies {
   /** Webhook delivery; `null` when no form has a webhook. */
   webhooks: Webhooks | null;
   log: Log;
+  /** Sign-in and workspaces; `null` when no database is configured. */
+  accounts?: Accounts | null;
   /** The address of the connection the request came on (the adapter's socket). */
   remote: (context: Context) => string | undefined;
 }
@@ -74,7 +77,7 @@ export function keyOf(decision: string): string {
     .slice(0, 63);
 }
 
-export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
+export function app({ config, runtime, webhooks, log, remote, accounts = null }: Dependencies) {
   const server = new Hono();
   const budget = limiter(config.rateLimit);
 
@@ -163,6 +166,23 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
     }
     await next();
   });
+
+  // Form owners sign in here (DNK-96); people who answer a form never do.
+  server.get('/api/accounts', (context) => context.json({ enabled: accounts !== null, oidc: accounts?.oidc ?? null }));
+  server.on(
+    ['GET', 'POST'],
+    '/api/auth/*',
+    bodyLimit({ maxSize: 16 * 1024, onError: (context) => context.json({ error: 'too_large' }, 413) }),
+    (context) => {
+      if (accounts === null) {
+        return context.json({ error: 'not_found' }, 404);
+      }
+      return accounts.handle(
+        context.req.raw,
+        clientAddress(remote(context), context.req.header('x-forwarded-for'), config.trustedProxies),
+      );
+    },
+  );
 
   server.get('/embed.js', (context) => {
     context.header('Cache-Control', 'public, max-age=300');

@@ -11,8 +11,8 @@ wording). It comes from one source:
   twice.
 
 Each submission gets a reference code. A Donka form is decided by the Runtime; any form can also
-send each submission to a **webhook**, signed. Accounts, a visual editor and a responses table come
-next (DNK-96 to DNK-99). The design is
+send each submission to a **webhook**, signed. Form owners sign in to workspaces they share with
+colleagues; a visual editor and a responses table come next (DNK-97, DNK-98). The design is
 [ADR-009](https://github.com/youmssi/donka/blob/develop/docs/adr/009-fieldkit-web-from-the-release-contract.md)
 and [ADR-010](https://github.com/youmssi/donka/blob/develop/docs/adr/010-fieldkit-stands-alone.md).
 
@@ -89,6 +89,26 @@ first screen. A form entry in `FIELDKIT_FORMS` (or a catalogue) may add:
 
 Behind a proxy, list it in `FIELDKIT_TRUSTED_PROXIES` so the links use the public host and scheme.
 
+### Form owners' accounts
+
+With a database, form owners sign in at `/account` (DNK-96). People who answer a form never
+sign in. Without `FIELDKIT_DATABASE_URL` the server serves forms as before and offers no sign-in.
+
+| Variable                                                            | Meaning                                                                                               |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `FIELDKIT_DATABASE_URL` or `_FILE`                                  | `postgres://…`; the tables are created or brought up to date when the server starts                   |
+| `FIELDKIT_AUTH_SECRET` or `_FILE`                                   | At least 32 random characters; session cookies are signed with it                                     |
+| `FIELDKIT_PUBLIC_URL`                                               | The address owners open, e.g. `https://forms.bank.example`; links in emails use it                    |
+| `FIELDKIT_SMTP_URL` or `_FILE`, `FIELDKIT_MAIL_FROM`                | The mail server (`smtp://` or `smtps://`) and sender of password resets and invitations               |
+| `FIELDKIT_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` (or `_FILE`) | The organisation's OpenID Connect provider; its redirect URI is `<public URL>/api/auth/callback/oidc` |
+| `FIELDKIT_OIDC_NAME`                                                | The provider's name on the sign-in button                                                             |
+
+An owner signs up with an email and a password (at least 12 characters, kept as an Argon2id
+hash) or through the provider, matched by its subject. Sign-in attempts are limited per address;
+a password reset link works once, for an hour, and ends the account's other sessions. A workspace
+has owners, who invite, change roles and remove members, and editors; each change is written to
+the `fieldkit_audit` table with who made it.
+
 ### Webhooks
 
 Each submission to a form with a webhook is posted there as JSON:
@@ -106,5 +126,9 @@ own response store (DNK-98) keeps them.
 pnpm install --frozen-lockfile
 pnpm test
 ```
+
+The accounts tests run against PostgreSQL when `FIELDKIT_TEST_DATABASE_URL` names a database they
+may empty; the browser journeys use `FIELDKIT_E2E_DATABASE_URL`
+(`postgres://fieldkit:fieldkit@127.0.0.1:5432/fieldkit_e2e` by default).
 
 See [AGENTS.md](AGENTS.md) for the checks to run before a pull request. Licensed under MIT.

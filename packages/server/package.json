@@ -17,12 +17,19 @@
   "dependencies": {
     "@donka/fieldkit-core": "workspace:*",
     "@hono/node-server": "^1.19.0",
+    "@node-rs/argon2": "2.2.2",
     "ajv": "^8.17.1",
     "ajv-formats": "^3.0.1",
+    "better-auth": "1.7.30",
     "hono": "^4.10.0",
+    "nodemailer": "10.6.6",
+    "pg": "8.23.1",
     "qrcode": "1.5.4"
   },
   "devDependencies": {
-    "@types/qrcode": "1.5.6"
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
+    "@types/qrcode": "1.5.6",
+    "jose": "6.2.3"
   }
 }
