@@ -32,7 +32,7 @@ import { servePage } from './page.ts';
 import { EMBED_SCRIPT, NOT_FOUND_PAGE, publicAddress, qrSvg } from './portal.ts';
 import { RuntimeRefused, RuntimeUnavailable, type Runtime } from './runtime.ts';
 import { responsesCsv } from './csv.ts';
-import { DraftRefused, FORM_KEY, KeyTaken, type ResponseFilter, type Store } from './stored.ts';
+import { DraftRefused, FORM_KEY, KeyTaken, type Consent, type ResponseFilter, type Store } from './stored.ts';
 import type { Webhooks } from './webhooks.ts';
 import { readXlsForm, WorkbookRefused, writeXlsForm, XLSX_MAX_BYTES } from './xlsx.ts';
 
@@ -699,6 +699,12 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
       if (answers === null) {
         return context.json({ error: 'invalid' }, 400);
       }
+      // The portal's consent is given with the answers, and kept with them (DNK-93).
+      const words = config.portal.consent;
+      if (words !== null && !(isObject(body) && body.consent === true)) {
+        return context.json({ error: 'consent_required' }, 400);
+      }
+      const consent: Consent | null = words === null ? null : { at: new Date().toISOString(), text: words };
 
       let loaded;
       try {
@@ -736,6 +742,7 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
             reference,
             outcome,
             decisionId: evaluation.decisionId,
+            consentAt: consent?.at ?? null,
           });
         } catch (error) {
           if (error instanceof RuntimeRefused) {
@@ -749,12 +756,12 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
           throw error;
         }
       } else {
-        log.info('submission received', { form: setting.key, reference });
+        log.info('submission received', { form: setting.key, reference, consentAt: consent?.at ?? null });
       }
       // A form built in the editor keeps its responses; the respondent hears if that failed.
       if (setting.stored !== undefined && stored !== null) {
         try {
-          await stored.record(setting.stored.id, setting.stored.version, reference, request);
+          await stored.record(setting.stored.id, setting.stored.version, reference, request, consent);
         } catch (error) {
           log.warn('response not kept', { form: setting.key, reference, error: String(error) });
           return context.json({ error: 'unavailable' }, 503);
@@ -767,6 +774,7 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
           submittedAt: new Date().toISOString(),
           answers: request,
           outcome,
+          consent,
         });
       }
       return context.json(reply);

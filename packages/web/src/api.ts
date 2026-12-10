@@ -61,14 +61,17 @@ export async function contract(key: string): Promise<Served> {
   return (await response.json()) as Served;
 }
 
-/** `website` is the hidden field only automated clients fill in. */
-export async function submit(key: string, answers: Answers, website: string): Promise<Submitted> {
+/**
+ * `website` is the hidden field only automated clients fill in; `consent` says the respondent
+ * agreed to the portal's consent before starting, which the server requires and keeps.
+ */
+export async function submit(key: string, answers: Answers, website: string, consent: boolean): Promise<Submitted> {
   let response: Response;
   try {
     response = await fetch(`/api/forms/${encodeURIComponent(key)}/submissions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ answers, website }),
+      body: JSON.stringify({ answers, website, consent }),
     });
   } catch {
     return { kind: 'unavailable' };

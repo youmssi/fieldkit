@@ -30,6 +30,7 @@ const WORDS = {
     clear: 'Clear',
     export: 'Export as CSV',
     received: 'Received',
+    consented: 'Consent given',
     version: 'Version',
     open: (reference: string) => `Open ${reference}`,
     close: 'Close',
@@ -58,6 +59,7 @@ const WORDS = {
     clear: 'Effacer',
     export: 'Exporter en CSV',
     received: 'Reçue le',
+    consented: 'Consentement donné le',
     version: 'Version',
     open: (reference: string) => `Ouvrir ${reference}`,
     close: 'Fermer',
@@ -81,6 +83,7 @@ interface StoredResponse {
   version: number;
   receivedAt: string;
   answers: Record<string, unknown>;
+  consent?: { at: string; text: { en: string; fr: string } } | null;
 }
 
 interface Listed {
@@ -331,6 +334,11 @@ export function Responses({ workspace, id, locale }: { workspace: string; id: st
             <p className="text-sm text-muted-foreground">
               {words.received} {when(open.receivedAt, locale)} · {words.version} {open.version}
             </p>
+            {open.consent ? (
+              <p className="text-sm text-muted-foreground">
+                {words.consented} {when(open.consent.at, locale)}: « {text(open.consent.text, locale)} »
+              </p>
+            ) : null}
             <dl className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
               {[...new Set([...fields.map((field) => field.path), ...Object.keys(open.answers)])].map((name) => {
                 const field = byPath.get(name);
