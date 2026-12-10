@@ -28,6 +28,8 @@ export interface ContractFormProps {
   initialAnswers?: Answers;
   /** Called after each change, so the caller can keep the answers. */
   onAnswersChange?: (answers: Answers) => void;
+  /** Whether a decision answers the form; the last button then says so. Defaults to `true`. */
+  decides?: boolean;
 }
 
 /** Reads the value at a dotted path in the form's nested values. */
@@ -47,7 +49,14 @@ function valueAt(values: unknown, path: string): Answer | undefined {
  * reads them; each field validates against the contract when its step is submitted, and the whole
  * request is checked once more before it is sent.
  */
-export function ContractForm({ form, locale, onSubmit, initialAnswers = {}, onAnswersChange }: ContractFormProps) {
+export function ContractForm({
+  form,
+  locale,
+  onSubmit,
+  initialAnswers = {},
+  onAnswersChange,
+  decides = true,
+}: ContractFormProps) {
   const words = MESSAGES[locale];
   const [step, setStep] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -192,7 +201,7 @@ export function ContractForm({ form, locale, onSubmit, initialAnswers = {}, onAn
           <span />
         )}
         <Button type="submit" size="lg" className="h-12 text-base">
-          {last ? words.submit : words.next}
+          {last ? (decides ? words.submit : words.send) : words.next}
         </Button>
       </div>
     </form>

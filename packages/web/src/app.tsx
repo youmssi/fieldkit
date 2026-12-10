@@ -6,34 +6,36 @@ import { Button } from '@donka/fieldkit-ui/components/button';
 import { Card, CardContent } from '@donka/fieldkit-ui/components/card';
 import { useEffect, useRef, useState } from 'react';
 
-import { contract, products, submit, type Decided, type ProductSummary } from './api.ts';
+import { contract, forms, submit, type Decided, type FormSummary } from './api.ts';
 
 const WORDS = {
   en: {
-    choose: 'What would you like to apply for?',
+    choose: 'Choose a form',
     loading: 'Loading…',
     unavailable: 'This service is unavailable for the moment. Your answers are kept; try again shortly.',
     retry: 'Try again',
     limited: (seconds: number) => `Too many attempts. Try again in ${String(seconds)} seconds.`,
     invalid: 'Some answers changed meaning since the form opened. Check them and send again.',
     reference: 'Your reference',
-    keep: 'Keep it: the branch will ask for it.',
-    documents: 'Documents to bring to the branch',
+    keep: 'Keep it to follow up on your request.',
+    documents: 'Documents to prepare',
+    thanks: 'Thank you, your answers were sent.',
     again: 'Start again',
     outcome: { favourable: 'Likely eligible', review: 'To be reviewed', unfavourable: 'Not eligible on these answers' },
     language: 'Français',
     website: 'Website',
   },
   fr: {
-    choose: 'Quelle demande souhaitez-vous faire ?',
+    choose: 'Choisissez un formulaire',
     loading: 'Chargement…',
     unavailable: 'Ce service est momentanément indisponible. Vos réponses sont conservées ; réessayez dans un instant.',
     retry: 'Réessayer',
     limited: (seconds: number) => `Trop de tentatives. Réessayez dans ${String(seconds)} secondes.`,
     invalid: 'Certaines réponses ne sont plus valables depuis l’ouverture du formulaire. Vérifiez-les et renvoyez.',
     reference: 'Votre référence',
-    keep: 'Conservez-la : l’agence vous la demandera.',
-    documents: 'Pièces à apporter en agence',
+    keep: 'Conservez-la pour suivre votre demande.',
+    documents: 'Pièces à préparer',
+    thanks: 'Merci, vos réponses ont été envoyées.',
     again: 'Recommencer',
     outcome: { favourable: 'Éligible a priori', review: 'À étudier', unfavourable: 'Non éligible sur ces réponses' },
     language: 'English',
@@ -81,9 +83,10 @@ function savedAnswers(key: string): Answers {
 
 type Screen =
   | { kind: 'loading' }
-  | { kind: 'choose'; list: ProductSummary[] }
-  | { kind: 'form'; product: ProductSummary; form: Form }
-  | { kind: 'result'; product: ProductSummary; result: Decided }
+  | { kind: 'choose'; list: FormSummary[] }
+  | { kind: 'form'; summary: FormSummary; form: Form; decides: boolean }
+  | { kind: 'result'; result: Decided }
+  | { kind: 'received'; reference: string }
   | { kind: 'unavailable' };
 
 export function App() {
@@ -98,10 +101,17 @@ export function App() {
     write('fieldkit:locale', locale);
   }, [locale]);
 
-  async function open(product: ProductSummary) {
+  async function open(summary: FormSummary) {
     setScreen({ kind: 'loading' });
     try {
-      setScreen({ kind: 'form', product, form: selfService(readContract(await contract(product.key))) });
+      const served = await contract(summary.key);
+      const form = readContract(served.contract);
+      setScreen({
+        kind: 'form',
+        summary,
+        form: served.selfService ? selfService(form) : form,
+        decides: served.decides,
+      });
     } catch {
       setScreen({ kind: 'unavailable' });
     }
@@ -111,7 +121,7 @@ export function App() {
     setNotice(null);
     setScreen({ kind: 'loading' });
     try {
-      const list = await products();
+      const list = await forms();
       const only = list.length === 1 ? list[0] : undefined;
       if (only) {
         await open(only);
@@ -172,15 +182,15 @@ export function App() {
         <section className="flex flex-col gap-4">
           <h1 className="text-2xl font-semibold tracking-tight">{words.choose}</h1>
           <ul className="grid gap-3">
-            {screen.list.map((product) => (
-              <li key={product.key}>
+            {screen.list.map((summary) => (
+              <li key={summary.key}>
                 <Button
                   type="button"
                   variant="outline"
                   className="h-auto min-h-14 w-full justify-start px-4 text-left text-base whitespace-normal"
-                  onClick={() => void open(product)}
+                  onClick={() => void open(summary)}
                 >
-                  {text(product.title, locale)}
+                  {text(summary.title, locale)}
                 </Button>
               </li>
             ))}
@@ -191,22 +201,26 @@ export function App() {
       {screen.kind === 'form' ? (
         <section className="flex flex-col gap-6">
           <h1 className="text-sm font-medium uppercase tracking-wide text-muted-foreground">
-            {text(screen.product.title, locale)}
+            {text(screen.summary.title, locale)}
           </h1>
           <ContractForm
-            key={screen.product.key}
+            key={screen.summary.key}
             form={screen.form}
             locale={locale}
-            initialAnswers={savedAnswers(screen.product.key)}
+            decides={screen.decides}
+            initialAnswers={savedAnswers(screen.summary.key)}
             onAnswersChange={(answers) => {
-              write(`fieldkit:answers:${screen.product.key}`, JSON.stringify(answers));
+              write(`fieldkit:answers:${screen.summary.key}`, JSON.stringify(answers));
             }}
             onSubmit={async (_request, answers) => {
               setNotice(null);
-              const sent = await submit(screen.product.key, answers, honeypot.current?.value ?? '');
+              const sent = await submit(screen.summary.key, answers, honeypot.current?.value ?? '');
               if (sent.kind === 'decided') {
-                write(`fieldkit:answers:${screen.product.key}`, null);
-                setScreen({ kind: 'result', product: screen.product, result: sent });
+                write(`fieldkit:answers:${screen.summary.key}`, null);
+                setScreen({ kind: 'result', result: sent });
+              } else if (sent.kind === 'received') {
+                write(`fieldkit:answers:${screen.summary.key}`, null);
+                setScreen({ kind: 'received', reference: sent.reference });
               } else if (sent.kind === 'limited') {
                 setNotice(words.limited(sent.retryAfter));
               } else if (sent.kind === 'invalid') {
@@ -220,6 +234,10 @@ export function App() {
       ) : null}
 
       {screen.kind === 'result' ? <Result result={screen.result} locale={locale} onAgain={() => void start()} /> : null}
+
+      {screen.kind === 'received' ? (
+        <Received reference={screen.reference} locale={locale} onAgain={() => void start()} />
+      ) : null}
     </main>
   );
 }
@@ -238,13 +256,7 @@ function Result({ result, locale, onAgain }: { result: Decided; locale: Locale; 
         {words.outcome[result.outcome]}
       </Badge>
       <p className="text-lg">{text(result.text, locale)}</p>
-      <Card className="py-4">
-        <CardContent className="px-4">
-          <p className="text-sm text-muted-foreground">{words.reference}</p>
-          <p className="font-mono text-2xl font-semibold tracking-wider">{result.reference}</p>
-          <p className="text-sm text-muted-foreground">{words.keep}</p>
-        </CardContent>
-      </Card>
+      <Reference reference={result.reference} locale={locale} />
       {result.documents.length > 0 ? (
         <div className="flex flex-col gap-2">
           <h2 className="text-base font-semibold">{words.documents}</h2>
@@ -255,6 +267,32 @@ function Result({ result, locale, onAgain }: { result: Decided; locale: Locale; 
           </ul>
         </div>
       ) : null}
+      <Button type="button" variant="outline" size="lg" className="h-12 self-start text-base" onClick={onAgain}>
+        {words.again}
+      </Button>
+    </section>
+  );
+}
+
+function Reference({ reference, locale }: { reference: string; locale: Locale }) {
+  const words = WORDS[locale];
+  return (
+    <Card className="py-4">
+      <CardContent className="px-4">
+        <p className="text-sm text-muted-foreground">{words.reference}</p>
+        <p className="font-mono text-2xl font-semibold tracking-wider">{reference}</p>
+        <p className="text-sm text-muted-foreground">{words.keep}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
+function Received({ reference, locale, onAgain }: { reference: string; locale: Locale; onAgain: () => void }) {
+  const words = WORDS[locale];
+  return (
+    <section className="flex flex-col gap-6" aria-live="polite">
+      <h1 className="text-2xl font-semibold tracking-tight">{words.thanks}</h1>
+      <Reference reference={reference} locale={locale} />
       <Button type="button" variant="outline" size="lg" className="h-12 self-start text-base" onClick={onAgain}>
         {words.again}
       </Button>

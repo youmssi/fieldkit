@@ -1,0 +1,29 @@
+{
+  "type": "object",
+  "required": ["name", "email", "topic"],
+  "x-donka": {
+    "form": {
+      "title": { "en": "Contact us", "fr": "Contactez-nous" },
+      "steps": [{ "title": { "en": "Your message", "fr": "Votre message" }, "fields": ["name", "email", "topic"] }]
+    }
+  },
+  "properties": {
+    "name": { "type": "string", "minLength": 1, "x-donka": { "label": { "en": "Name", "fr": "Nom" } } },
+    "email": {
+      "type": "string",
+      "format": "email",
+      "x-donka": { "label": { "en": "Email", "fr": "E-mail" }, "identifier": true }
+    },
+    "topic": {
+      "type": "string",
+      "enum": ["question", "partnership"],
+      "x-donka": {
+        "label": { "en": "Topic", "fr": "Sujet" },
+        "options": {
+          "question": { "en": "A question", "fr": "Une question" },
+          "partnership": { "en": "A partnership", "fr": "Un partenariat" }
+        }
+      }
+    }
+  }
+}

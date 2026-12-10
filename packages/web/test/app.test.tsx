@@ -31,12 +31,13 @@ function serve(handler: Handler) {
   return calls;
 }
 
-const product = { key: 'salary-loan', title: { en: 'Salary loan', fr: 'Prêt aux salariés' } };
+const summary = { key: 'salary-loan', title: { en: 'Salary loan', fr: 'Prêt aux salariés' } };
 
 function server(submission: () => Response): Handler {
   return (url) => {
-    if (url === '/api/products') return Response.json({ products: [product] });
-    if (url.endsWith('/contract')) return Response.json({ contract });
+    if (url === '/api/forms') return Response.json({ forms: [summary] });
+    if (url.endsWith('/contract'))
+      return Response.json({ contract, selfService: true, decides: !url.includes('contact') });
     return submission();
   };
 }
@@ -52,7 +53,7 @@ afterEach(() => {
 });
 
 describe('App', () => {
-  it('opens the only product, sends the answers and shows the result with its reference', async () => {
+  it('opens the only form, sends the answers and shows the result with its reference', async () => {
     const user = userEvent.setup();
     const calls = serve(
       server(() =>
@@ -74,9 +75,22 @@ describe('App', () => {
     expect(screen.getByText('Bulletins de paie')).toBeVisible();
     expect(screen.getByText('Éligible a priori')).toBeVisible();
     expect(calls.at(-1)).toEqual({
-      url: '/api/products/salary-loan/submissions',
+      url: '/api/forms/salary-loan/submissions',
       body: { answers: { income: 450000 }, website: '' },
     });
+    expect(localStorage.getItem('fieldkit:answers:salary-loan')).toBeNull();
+  });
+
+  it('thanks the respondent with a reference when the form has no decision', async () => {
+    const user = userEvent.setup();
+    serve(server(() => Response.json({ reference: 'FK-7K2Q-9MXA' })));
+    render(<App />);
+
+    await user.type(await screen.findByLabelText('Salaire net mensuel'), '450000');
+    await user.click(screen.getByRole('button', { name: 'Voir mon résultat' }));
+
+    expect(await screen.findByRole('heading', { name: 'Merci, vos réponses ont été envoyées.' })).toBeVisible();
+    expect(screen.getByText('FK-7K2Q-9MXA')).toBeVisible();
     expect(localStorage.getItem('fieldkit:answers:salary-loan')).toBeNull();
   });
 

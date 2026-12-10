@@ -1,7 +1,8 @@
 /**
- * fieldkit-server's API for the self-service form (ADR-009). It serves each product's contract,
- * checks submitted answers against it, asks the Runtime, and returns only the result wording
- * Studio published with the release, with a reference code.
+ * fieldkit-server's API (ADR-009, ADR-010). It serves each form's contract, from a JSON Schema file
+ * or a release published in Donka, checks submitted answers against it and returns a reference
+ * code. A Donka form is decided by the Runtime and answered with only the wording Studio published
+ * with the release; a form with a webhook also has each submission delivered there, signed.
  */
 import {
   check,
@@ -16,11 +17,12 @@ import {
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 
-import type { Config, Product } from './config.ts';
+import type { Config, FormSetting } from './config.ts';
 import { clientAddress, limiter, referenceCode } from './limits.ts';
 import { checkContract } from './contract-check.ts';
 import { servePage } from './page.ts';
 import { RuntimeRefused, RuntimeUnavailable, type Runtime } from './runtime.ts';
+import type { Webhooks } from './webhooks.ts';
 
 export interface Log {
   warn(message: string, fields?: Record<string, unknown>): void;
@@ -29,7 +31,10 @@ export interface Log {
 
 export interface Dependencies {
   config: Config;
-  runtime: Runtime;
+  /** The Donka Runtime; `null` when no form comes from Donka. */
+  runtime: Runtime | null;
+  /** Webhook delivery; `null` when no form has a webhook. */
+  webhooks: Webhooks | null;
   log: Log;
   /** The address of the connection the request came on (the adapter's socket). */
   remote: (context: Context) => string | undefined;
@@ -56,10 +61,10 @@ function answersOf(body: unknown): Answers | null {
   return answers;
 }
 
-export function app({ config, runtime, log, remote }: Dependencies) {
+export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
   const server = new Hono();
   const budget = limiter(config.rateLimit);
-  const products = new Map(config.products.map((product) => [product.key, product]));
+  const forms = new Map(config.forms.map((form) => [form.key, form]));
 
   server.use(async (context, next) => {
     await next();
@@ -72,48 +77,58 @@ export function app({ config, runtime, log, remote }: Dependencies) {
 
   server.get('/api/health', (context) => context.json({ status: 'ok' }));
 
-  async function contractFor(product: Product) {
-    const contract = await runtime.contract(product);
-    const form = selfService(readContract(contract));
-    return { contract, form, wording: presentation(contract) };
+  // A Donka release's self-service form leaves out identifying fields (ADR-009); a form from a
+  // file asks everything its contract describes.
+  async function contractFor(setting: FormSetting) {
+    const { source } = setting;
+    if (source.kind === 'file') {
+      return { contract: source.contract, form: readContract(source.contract) };
+    }
+    if (runtime === null) {
+      throw new RuntimeUnavailable('no Runtime is configured');
+    }
+    const contract = await runtime.contract(source);
+    return { contract, form: selfService(readContract(contract)) };
   }
 
-  server.get('/api/products', async (context) => {
+  server.get('/api/forms', async (context) => {
     const listed = [];
-    for (const product of config.products) {
+    for (const setting of config.forms) {
       try {
-        const { contract } = await contractFor(product);
+        const { contract } = await contractFor(setting);
         const hints = isObject(contract['x-donka']) ? contract['x-donka'] : {};
         const form = isObject(hints.form) ? hints.form : {};
-        const title = isObject(form.title) ? form.title : { en: product.key, fr: product.key };
-        listed.push({ key: product.key, title });
+        const title = isObject(form.title) ? form.title : { en: setting.key, fr: setting.key };
+        listed.push({ key: setting.key, title });
       } catch (error) {
-        log.warn('product unavailable', { product: product.key, error: String(error) });
+        log.warn('form unavailable', { form: setting.key, error: String(error) });
       }
     }
-    return context.json({ products: listed });
+    return context.json({ forms: listed });
   });
 
-  server.get('/api/products/:key/contract', async (context) => {
-    const product = products.get(context.req.param('key'));
-    if (!product) {
+  server.get('/api/forms/:key/contract', async (context) => {
+    const setting = forms.get(context.req.param('key'));
+    if (!setting) {
       return context.json({ error: 'not_found' }, 404);
     }
     try {
-      const { contract } = await contractFor(product);
-      return context.json({ contract });
+      const { contract } = await contractFor(setting);
+      // A Donka release decides, and its page leaves out identifying fields as the server does.
+      const donka = setting.source.kind === 'donka';
+      return context.json({ contract, selfService: donka, decides: donka });
     } catch (error) {
-      log.warn('contract unavailable', { product: product.key, error: String(error) });
+      log.warn('contract unavailable', { form: setting.key, error: String(error) });
       return context.json({ error: 'unavailable' }, 503);
     }
   });
 
   server.post(
-    '/api/products/:key/submissions',
+    '/api/forms/:key/submissions',
     bodyLimit({ maxSize: 16 * 1024, onError: (context) => context.json({ error: 'too_large' }, 413) }),
     async (context) => {
-      const product = products.get(context.req.param('key'));
-      if (!product) {
+      const setting = forms.get(context.req.param('key'));
+      if (!setting) {
         return context.json({ error: 'not_found' }, 404);
       }
       const wait = budget.take(
@@ -131,7 +146,7 @@ export function app({ config, runtime, log, remote }: Dependencies) {
       }
       // A field people never see: only an automated client fills it in.
       if (isObject(body) && typeof body.website === 'string' && body.website !== '') {
-        log.info('automated submission refused', { product: product.key });
+        log.info('automated submission refused', { form: setting.key });
         return context.json({ error: 'invalid' }, 400);
       }
       const answers = answersOf(body);
@@ -141,9 +156,9 @@ export function app({ config, runtime, log, remote }: Dependencies) {
 
       let loaded;
       try {
-        loaded = await contractFor(product);
+        loaded = await contractFor(setting);
       } catch (error) {
-        log.warn('contract unavailable', { product: product.key, error: String(error) });
+        log.warn('contract unavailable', { form: setting.key, error: String(error) });
         return context.json({ error: 'unavailable' }, 503);
       }
       const known = new Set(loaded.form.fields.map((field) => field.path));
@@ -159,27 +174,46 @@ export function app({ config, runtime, log, remote }: Dependencies) {
       }
 
       const reference = referenceCode();
-      try {
-        const evaluation = await runtime.evaluate(product, toRequest(answers), reference);
-        const result = present(loaded.wording, evaluation.result);
-        log.info('pre-qualification decided', {
-          product: product.key,
-          reference,
-          outcome: result.outcome,
-          decisionId: evaluation.decisionId,
-        });
-        return context.json({ reference, ...result });
-      } catch (error) {
-        if (error instanceof RuntimeRefused) {
-          log.warn('runtime refused the request', { product: product.key, reference });
-          return context.json({ error: 'invalid_answers', problems: [] }, 422);
+      const request = toRequest(answers);
+      const { source } = setting;
+      let reply: Json = { reference };
+      let outcome: string | null = null;
+      if (source.kind === 'donka' && runtime !== null) {
+        try {
+          const evaluation = await runtime.evaluate(source, request, reference);
+          const result = present(presentation(loaded.contract), evaluation.result);
+          outcome = result.outcome;
+          reply = { reference, ...result };
+          log.info('submission decided', {
+            form: setting.key,
+            reference,
+            outcome,
+            decisionId: evaluation.decisionId,
+          });
+        } catch (error) {
+          if (error instanceof RuntimeRefused) {
+            log.warn('runtime refused the request', { form: setting.key, reference });
+            return context.json({ error: 'invalid_answers', problems: [] }, 422);
+          }
+          if (error instanceof RuntimeUnavailable || error instanceof ContractError) {
+            log.warn('runtime unavailable', { form: setting.key, reference, error: String(error) });
+            return context.json({ error: 'unavailable' }, 503);
+          }
+          throw error;
         }
-        if (error instanceof RuntimeUnavailable || error instanceof ContractError) {
-          log.warn('runtime unavailable', { product: product.key, reference, error: String(error) });
-          return context.json({ error: 'unavailable' }, 503);
-        }
-        throw error;
+      } else {
+        log.info('submission received', { form: setting.key, reference });
       }
+      if (setting.webhook !== null && webhooks !== null) {
+        webhooks.send(setting.webhook, {
+          form: setting.key,
+          reference,
+          submittedAt: new Date().toISOString(),
+          answers: request,
+          outcome,
+        });
+      }
+      return context.json(reply);
     },
   );
 

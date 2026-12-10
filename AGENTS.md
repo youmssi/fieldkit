@@ -16,14 +16,16 @@ contributors read it too. `CLAUDE.md` imports it and adds what is specific to th
 
 ## 2. Project overview
 
-- **Product:** Fieldkit by Donka draws forms from the input contract of a release published in
-  Donka Studio, so a bank configures a questionnaire once, in Studio. Fieldkit Web has a
-  self-service mode for applicants and an assisted mode for branch agents.
-- **Contract:** the release's input contract (draft-07 JSON Schema with `x-donka` hints,
-  `youmssi/donka` → `docs/artifact-format.md#input-contracts`). Studio merges first when it
+- **Product:** Fieldkit by Donka: step-by-step forms for anyone, in the spirit of Tally, with or
+  without Donka (ADR-010). A form comes from a JSON Schema file, from Fieldkit's editor (DNK-97),
+  or from the input contract of a release published in Donka Studio; submissions go to a
+  webhook, Fieldkit's store (DNK-98) or the Donka Runtime. For a Donka bank, Fieldkit Web has a
+  self-service mode for applicants and an assisted mode for branch agents (ADR-009).
+- **Contract:** every form is a draft-07 JSON Schema with `x-donka` hints
+  (`youmssi/donka` → `docs/artifact-format.md#input-contracts`). Studio merges first when it
   changes.
-- **Boundary:** the browser never holds a Runtime token and never reaches Studio. Only
-  `fieldkit-server` calls the Runtime and Studio's intake route (ADR-009).
+- **Boundary:** the browser never holds a Runtime token, a webhook key or reaches Studio. Only
+  `fieldkit-server` calls the Runtime, Studio's intake route and webhooks.
 - **Stack:** TypeScript, Node 22.18+ (types run natively), pnpm workspace. React, shadcn/ui and
   TanStack Form for the interface (Studio's ADR-004 and ADR-005). Uses `import type` for
   type-only imports.
@@ -35,10 +37,11 @@ contributors read it too. `CLAUDE.md` imports it and adds what is specific to th
 3. **One story, one branch, merged before the next** (`dnk-<n>-<slug>` from `develop`;
    squash-merge; never commit to `main` or `develop`).
 4. **Nothing configured twice.** Fields, types, bounds, allowed values, labels and steps come
-   from the published contract. A form setting that is not in the contract belongs in Studio.
+   from the form's contract. For a Donka form, a setting that is not in the contract belongs in
+   Studio.
 5. **The form refuses what the Runtime refuses**: answers are checked against the contract
    itself, never against a copy of its rules.
-6. **No secret in the browser.** Runtime tokens and Studio credentials live in
+6. **No secret in the browser.** Runtime tokens, webhook keys and Studio credentials live in
    `fieldkit-server`'s environment only.
 7. **Additive changes only** to a published package's API.
 

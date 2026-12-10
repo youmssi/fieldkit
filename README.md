@@ -1,51 +1,72 @@
 # Fieldkit by Donka
 
-Forms drawn from a decision's input contract. A bank publishes a credit product in
-[Donka Studio](https://github.com/youmssi/donka); Fieldkit reads the release's input contract and
-shows its questionnaire, in English or French, with the same fields, bounds and allowed values
-the [Donka Runtime](https://github.com/youmssi/donka-runtime) enforces. Nothing is configured
-twice.
+Step-by-step forms for anyone, in the spirit of Tally, with or without Donka. A form is a draft-07
+JSON Schema with `x-donka` hints (labels and help in English and French, choices, pages, result
+wording). It comes from one source:
 
-Fieldkit Web has two modes: **self-service**, for an applicant on a phone or a computer, and
-**assisted**, for a branch agent filling the form with a client. A bank installs it behind its
-DMZ on its own subdomain, or on its internal network only. The design is
-[ADR-009](https://github.com/youmssi/donka/blob/develop/docs/adr/009-fieldkit-web-from-the-release-contract.md);
-the work is story DNK-93.
+- a **JSON Schema file** you write, for a form that needs no Donka at all;
+- a **release published in [Donka Studio](https://github.com/youmssi/donka)**: Fieldkit reads the
+  release's input contract, so the questionnaire has the same fields, bounds and allowed values the
+  [Donka Runtime](https://github.com/youmssi/donka-runtime) enforces, and nothing is configured
+  twice.
+
+Each submission gets a reference code. A Donka form is decided by the Runtime; any form can also
+send each submission to a **webhook**, signed. Accounts, a visual editor and a responses table come
+next (DNK-96 to DNK-99). The design is
+[ADR-009](https://github.com/youmssi/donka/blob/develop/docs/adr/009-fieldkit-web-from-the-release-contract.md)
+and [ADR-010](https://github.com/youmssi/donka/blob/develop/docs/adr/010-fieldkit-stands-alone.md).
 
 ## Packages
 
-| Package                  | What it does                                                                                       |
-| ------------------------ | -------------------------------------------------------------------------------------------------- |
-| `@donka/fieldkit-core`   | Reads a contract into fields and steps, and checks answers against it                              |
-| `@donka/fieldkit-react`  | The step-by-step form an applicant or an agent fills, in English or French                         |
-| `@donka/fieldkit-server` | The only part that talks to Donka: serves the page and contracts, checks answers, asks the Runtime |
-| `@donka/fieldkit-web`    | The page an applicant opens: the product, its form step by step, the result with a reference       |
+| Package                  | What it does                                                                                         |
+| ------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `@donka/fieldkit-core`   | Reads a contract into fields and steps, and checks answers against it                                |
+| `@donka/fieldkit-ui`     | shadcn/ui components, taken from Donka Studio                                                        |
+| `@donka/fieldkit-react`  | The step-by-step form a respondent fills, in English or French (TanStack Form)                       |
+| `@donka/fieldkit-server` | Serves the page and contracts, checks answers, asks the Runtime, delivers webhooks                   |
+| `@donka/fieldkit-web`    | The page a respondent opens: the form step by step, then the result or a thank-you, with a reference |
 
 ## fieldkit-server
 
-`fieldkit-server` reads each product's input contract from the Runtime's rules document
-(`GET /api/rules/{project}`), so the form always matches the release the Runtime serves. It
-checks a submission against the whole contract with a draft-07 validator (the browser checks the fields it draws without generating code, so the page keeps a strict content security policy), asks the Runtime with its own token, and returns only
-the result wording the release publishes (`x-donka.form.result`) with a reference code: nothing
-else the decision returns reaches the applicant.
+`fieldkit-server` reads a file form once at start, and a Donka form's contract from the Runtime's
+rules document (`GET /api/rules/{project}`), so it always matches the release the Runtime serves.
+It checks a submission against the whole contract with a draft-07 validator (the browser checks the
+fields it draws without generating code, so the page keeps a strict content security policy). For
+a Donka form it asks the Runtime with its own token and returns only the result wording the release
+publishes (`x-donka.form.result`): nothing else the decision returns reaches the respondent. A
+Donka form's page leaves out identifying fields (`x-donka.identifier`); a file form asks every
+field.
 
-| Variable                                                  | Meaning                                                                      | Default          |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------- |
-| `FIELDKIT_RUNTIME_URL`                                    | The Runtime's internal URL                                                   | required         |
-| `FIELDKIT_RUNTIME_TOKEN` or `FIELDKIT_RUNTIME_TOKEN_FILE` | The Runtime token for the products' projects; never sent to the browser      | required         |
-| `FIELDKIT_PRODUCTS`                                       | `[{"key":"pret-salarie","project":"credit","decision":"pret-salarie.json"}]` | required         |
-| `FIELDKIT_LISTEN`                                         | Address and port                                                             | `127.0.0.1:8070` |
-| `FIELDKIT_RATE_LIMIT`                                     | Submissions per client per minute                                            | `20`             |
-| `FIELDKIT_TRUSTED_PROXIES`                                | Proxies whose `X-Forwarded-For` names the client, comma-separated            | none             |
-| `FIELDKIT_CONTRACT_TTL_SECONDS`                           | How long a contract is reused before it is read again                        | `60`             |
-| `FIELDKIT_RUNTIME_TIMEOUT_SECONDS`                        | Timeout for each Runtime call                                                | `10`             |
+| Variable                                                    | Meaning                                                                                                                                                                              | Default                    |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
+| `FIELDKIT_FORMS`                                            | `[{"key":"contact","file":"/forms/contact.json","webhook":"https://…"},{"key":"pret-salarie","project":"credit","decision":"pret-salarie.json"}]`; `FIELDKIT_PRODUCTS` is still read | required                   |
+| `FIELDKIT_RUNTIME_URL`                                      | The Runtime's internal URL                                                                                                                                                           | required with a Donka form |
+| `FIELDKIT_RUNTIME_TOKEN` or `FIELDKIT_RUNTIME_TOKEN_FILE`   | The Runtime token for the Donka forms' projects; never sent to the browser                                                                                                           | required with a Donka form |
+| `FIELDKIT_WEBHOOK_SECRET` or `FIELDKIT_WEBHOOK_SECRET_FILE` | The key webhook deliveries are signed with                                                                                                                                           | required with a webhook    |
+| `FIELDKIT_WEBHOOK_RETRY_SECONDS`                            | The wait before each delivery attempt                                                                                                                                                | `0,5,30,120,600`           |
+| `FIELDKIT_LISTEN`                                           | Address and port                                                                                                                                                                     | `127.0.0.1:8070`           |
+| `FIELDKIT_RATE_LIMIT`                                       | Submissions per client per minute                                                                                                                                                    | `20`                       |
+| `FIELDKIT_TRUSTED_PROXIES`                                  | Proxies whose `X-Forwarded-For` names the client, comma-separated                                                                                                                    | none                       |
+| `FIELDKIT_CONTRACT_TTL_SECONDS`                             | How long a Donka contract is reused before it is read again                                                                                                                          | `60`                       |
+| `FIELDKIT_RUNTIME_TIMEOUT_SECONDS`                          | Timeout for each Runtime call and webhook attempt                                                                                                                                    | `10`                       |
 
-| Route                                  | Purpose                                                                                                                                                                                           |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/health`                      | Liveness                                                                                                                                                                                          |
-| `GET /api/products`                    | The products, with the title their release publishes                                                                                                                                              |
-| `GET /api/products/{key}/contract`     | The product's input contract                                                                                                                                                                      |
-| `POST /api/products/{key}/submissions` | `{ "answers": { "path": value } }` → `{ reference, outcome, text, documents }`; `422` names the answers the contract refuses, `429` carries `Retry-After`, `503` means the Runtime is unavailable |
+| Route                               | Purpose                                                                                                                                                                                                                   |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/health`                   | Liveness                                                                                                                                                                                                                  |
+| `GET /api/forms`                    | The forms, with their title                                                                                                                                                                                               |
+| `GET /api/forms/{key}/contract`     | `{ contract, selfService, decides }`: the form's contract, whether its page leaves out identifying fields, and whether a decision answers it                                                                              |
+| `POST /api/forms/{key}/submissions` | `{ "answers": { "path": value } }` → `{ reference }`, plus `outcome, text, documents` for a Donka form; `422` names the answers the contract refuses, `429` carries `Retry-After`, `503` means the Runtime is unavailable |
+
+### Webhooks
+
+Each submission to a form with a webhook is posted there as JSON:
+`{ form, reference, submittedAt, answers, outcome }`, with `answers` nested as the contract
+describes them and `outcome` `null` for a form without a decision. The header
+`Fieldkit-Signature: t=<unix seconds>,v1=<hex>` carries an HMAC-SHA256 of `<t>.<body>` keyed with
+`FIELDKIT_WEBHOOK_SECRET`; recompute it and refuse a `t` older than a few minutes. A delivery that
+fails is retried after each wait of `FIELDKIT_WEBHOOK_RETRY_SECONDS`, every attempt is logged, and
+the respondent never waits for it. Deliveries under way are lost if the server stops; Fieldkit's
+own response store (DNK-98) keeps them.
 
 ## Development
 

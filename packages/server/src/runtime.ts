@@ -1,8 +1,9 @@
 /**
- * The Runtime, as fieldkit-server uses it: read the published release's contract for a decision,
- * and evaluate a request. The token is sent from here only; the browser never sees it.
+ * The Donka Runtime, the source and destination of a form drawn from a Donka release: read the
+ * published release's contract for a decision, and evaluate a request. The token is sent from here
+ * only; the browser never sees it.
  */
-import type { Config, Product } from './config.ts';
+import type { DonkaSource } from './config.ts';
 
 export type Fetch = typeof fetch;
 
@@ -22,8 +23,15 @@ export interface Evaluation {
 }
 
 export interface Runtime {
-  contract(product: Product): Promise<Record<string, unknown>>;
-  evaluate(product: Product, request: Record<string, unknown>, reference: string): Promise<Evaluation>;
+  contract(source: DonkaSource): Promise<Record<string, unknown>>;
+  evaluate(source: DonkaSource, request: Record<string, unknown>, reference: string): Promise<Evaluation>;
+}
+
+export interface RuntimeSettings {
+  url: string;
+  token: string;
+  contractTtlMs: number;
+  timeoutMs: number;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -52,15 +60,15 @@ export function contractIn(document: unknown, decision: string): Record<string, 
   return isObject(context) ? context : null;
 }
 
-export function runtime(config: Config, fetcher: Fetch = fetch): Runtime {
+export function runtime(config: RuntimeSettings, fetcher: Fetch = fetch): Runtime {
   const cache = new Map<string, { at: number; contract: Record<string, unknown> }>();
 
   async function call(path: string, init: RequestInit = {}): Promise<Response> {
     try {
-      return await fetcher(`${config.runtimeUrl}${path}`, {
+      return await fetcher(`${config.url}${path}`, {
         ...init,
-        headers: { 'X-Access-Token': config.runtimeToken, ...(init.headers as Record<string, string>) },
-        signal: AbortSignal.timeout(config.runtimeTimeoutMs),
+        headers: { 'X-Access-Token': config.token, ...(init.headers as Record<string, string>) },
+        signal: AbortSignal.timeout(config.timeoutMs),
       });
     } catch (error) {
       throw new RuntimeUnavailable(error instanceof Error ? error.message : 'unreachable');
@@ -68,25 +76,26 @@ export function runtime(config: Config, fetcher: Fetch = fetch): Runtime {
   }
 
   return {
-    async contract(product) {
-      const cached = cache.get(product.key);
+    async contract(source) {
+      const key = `${source.project}/${source.decision}`;
+      const cached = cache.get(key);
       if (cached && Date.now() - cached.at < config.contractTtlMs) {
         return cached.contract;
       }
-      const response = await call(`/api/rules/${encodeURIComponent(product.project)}`);
+      const response = await call(`/api/rules/${encodeURIComponent(source.project)}`);
       if (!response.ok) {
         throw new RuntimeUnavailable(`rules document answered ${response.status}`);
       }
-      const contract = contractIn(await response.json(), product.decision);
+      const contract = contractIn(await response.json(), source.decision);
       if (contract === null) {
-        throw new RuntimeUnavailable(`${product.decision} declares no input contract in ${product.project}`);
+        throw new RuntimeUnavailable(`${source.decision} declares no input contract in ${source.project}`);
       }
-      cache.set(product.key, { at: Date.now(), contract });
+      cache.set(key, { at: Date.now(), contract });
       return contract;
     },
 
-    async evaluate(product, request, reference) {
-      const path = `/api/projects/${encodeURIComponent(product.project)}/evaluate/${product.decision
+    async evaluate(source, request, reference) {
+      const path = `/api/projects/${encodeURIComponent(source.project)}/evaluate/${source.decision
         .split('/')
         .map(encodeURIComponent)
         .join('/')}`;
