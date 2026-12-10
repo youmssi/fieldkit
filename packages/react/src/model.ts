@@ -1,4 +1,4 @@
-import { check, checkField, text, toRequest } from '@donka/fieldkit-core';
+import { asked, check, checkField, text, toRequest } from '@donka/fieldkit-core';
 import type { Answer, Answers, Form, FormField, Locale, Problem } from '@donka/fieldkit-core';
 import { useForm } from '@tanstack/react-form';
 import { useState } from 'react';
@@ -74,7 +74,8 @@ export function useContractModel({ form, initialAnswers, onSubmit, onAnswersChan
         show(order.find((path) => remaining.some((problem) => problem.path === path)));
         return;
       }
-      await onSubmit(toRequest(answers), answers);
+      // A field the answers no longer ask for keeps its answer in the form, never in the request.
+      await onSubmit(toRequest(answers, form), answers);
     },
     onSubmitInvalid: ({ formApi }) => {
       show(order.find((path) => (formApi.getFieldMeta(nameOf(path))?.errors.length ?? 0) > 0));
@@ -86,14 +87,25 @@ export function useContractModel({ form, initialAnswers, onSubmit, onAnswersChan
     },
   });
 
-  return { tanstack, form, order, stepOf, nameOf, reopen };
+  /** The fields asked given the answers in `values` (DNK-102). */
+  const askedIn = (values: unknown) => asked(form, answersOf(values));
+  /** Whether the form asks `path` now; read when a validator runs, so it follows the latest answers. */
+  const asks = (path: string) => askedIn(tanstack.state.values).has(path);
+
+  return { tanstack, form, order, stepOf, nameOf, reopen, askedIn, asks };
 }
 
 export type ContractModel = ReturnType<typeof useContractModel>;
 
-/** The contract's check of one field, as a TanStack validator run when its step or question is submitted. */
-export function validators(field: FormField) {
-  return { onSubmit: ({ value }: { value: unknown }) => checkField(field, value as Answer | undefined) };
+/**
+ * The contract's check of one field, as a TanStack validator run when its step or question is
+ * submitted. A field the answers do not ask for has nothing to check.
+ */
+export function validators(field: FormField, asks: (path: string) => boolean) {
+  return {
+    onSubmit: ({ value }: { value: unknown }) =>
+      asks(field.path) ? checkField(field, value as Answer | undefined) : undefined,
+  };
 }
 
 export function firstProblem(errors: unknown[]): Problem | undefined {

@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
+import { readContract } from '@donka/fieldkit-core';
+
 import {
   app,
   checkContract,
@@ -715,5 +717,73 @@ describe('checkContract', () => {
     assert.deepEqual(checkContract(strict, { code: '12a' }), [{ path: 'code', keyword: 'pattern' }]);
     assert.deepEqual(checkContract(strict, { code: '123' }), []);
     assert.deepEqual(checkContract(strict, {}), [{ path: 'code', keyword: 'required' }]);
+  });
+});
+
+describe('a question asked only for some answers (DNK-102)', () => {
+  const conditional = {
+    type: 'object',
+    required: ['status'],
+    properties: {
+      status: { type: 'string', enum: ['employed', 'retired'] },
+      employer: { type: 'string', 'x-donka': { when: { field: 'status', equals: 'employed' } } },
+    },
+    allOf: [
+      { if: { required: ['status'], properties: { status: { const: 'employed' } } }, then: { required: ['employer'] } },
+    ],
+  };
+
+  it('is required by the full check while asked, and its answer is left out once it is not', () => {
+    const form = readContract(conditional);
+    assert.deepEqual(checkContract(conditional, { status: 'employed' }), [{ path: 'employer', keyword: 'required' }]);
+    assert.deepEqual(checkContract(conditional, { status: 'retired' }), []);
+    // A stale answer to a question no longer asked does not reach the validator.
+    assert.deepEqual(
+      checkContract({ ...conditional, additionalProperties: false }, { status: 'retired', employer: 'State' }, form),
+      [],
+    );
+  });
+
+  it('sends the webhook only the answers to the questions asked', async () => {
+    const received: string[] = [];
+    const delivery = webhooks(
+      { secret: 'whsec', delaysMs: [0], timeoutMs: 1_000 },
+      { info: () => undefined, warn: () => undefined },
+      async (input, init) => {
+        received.push(await new Request(input, init).text());
+        return new Response('', { status: 204 });
+      },
+      () => 1_700_000_000_000,
+    );
+    const instance = app({
+      config: {
+        ...config,
+        runtime: null,
+        forms: [
+          {
+            key: 'status',
+            source: { kind: 'file', path: 'status.json', contract: conditional },
+            webhook: 'https://hooks.example.org/fieldkit',
+            layout: 'questions',
+          },
+        ],
+        webhookSecret: 'whsec',
+      },
+      runtime: null,
+      webhooks: delivery,
+      log: { info: () => undefined, warn: () => undefined },
+      remote: () => '10.0.0.9',
+    });
+    const send = (answers: Record<string, unknown>) =>
+      instance.request('/api/forms/status/submissions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answers }),
+      });
+
+    assert.equal((await send({ status: 'employed' })).status, 422);
+    assert.equal((await send({ status: 'retired', employer: 'State' })).status, 200);
+    await delivery.settled();
+    assert.deepEqual((JSON.parse(received[0] ?? '{}') as { answers: unknown }).answers, { status: 'retired' });
   });
 });

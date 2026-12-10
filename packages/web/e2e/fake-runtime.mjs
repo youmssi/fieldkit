@@ -17,7 +17,7 @@ const contract = {
         minutes: 2,
       },
       steps: [
-        { title: { en: 'Your job', fr: 'Votre emploi' }, fields: ['sector', 'salary', 'domiciled'] },
+        { title: { en: 'Your job', fr: 'Votre emploi' }, fields: ['sector', 'company', 'salary', 'domiciled'] },
         { title: { en: 'Your loan', fr: 'Votre prêt' }, fields: ['loan.amount', 'loan.months'] },
       ],
       result: {
@@ -50,6 +50,14 @@ const contract = {
           public: { en: 'Public sector', fr: 'Secteur public' },
           private: { en: 'Private sector', fr: 'Secteur privé' },
         },
+      },
+    },
+    // Asked only of private-sector applicants (DNK-102), as Studio writes it.
+    company: {
+      type: 'string',
+      'x-donka': {
+        label: { en: 'Company name', fr: 'Nom de l’entreprise' },
+        when: { field: 'sector', equals: 'private' },
       },
     },
     salary: {
@@ -86,6 +94,9 @@ const contract = {
     },
   },
 };
+contract.allOf = [
+  { if: { required: ['sector'], properties: { sector: { const: 'private' } } }, then: { required: ['company'] } },
+];
 const deliveries = [];
 createServer((req, res) => {
   if (req.url === '/hooks') {
