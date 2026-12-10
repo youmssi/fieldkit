@@ -31,7 +31,7 @@ function serve(handler: Handler) {
   return calls;
 }
 
-const summary = { key: 'salary-loan', title: { en: 'Salary loan', fr: 'Prêt aux salariés' } };
+const summary = { key: 'salary-loan', title: { en: 'Salary loan', fr: 'Prêt aux salariés' }, catalogue: null };
 
 function server(submission: () => Response): Handler {
   return (url) => {

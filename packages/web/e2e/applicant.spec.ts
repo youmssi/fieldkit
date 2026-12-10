@@ -10,7 +10,12 @@ test('an applicant answers one question per screen and reads an indicative resul
   });
 
   await page.goto('/');
-  await page.getByRole('button', { name: 'Prêt aux salariés' }).click();
+  // The project's catalogue, as Studio publishes it, beside a form set by hand.
+  await expect(page.getByRole('heading', { name: 'Particuliers' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Autres' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Prêt aux salariés/ })).toContainText('Pour les salariés');
+  await expect(page.getByRole('button', { name: /Prêt aux salariés/ })).toContainText('Environ 2 min');
+  await page.getByRole('button', { name: /Prêt aux salariés/ }).click();
   await expect(page.getByRole('progressbar')).toHaveText('Question 1 sur 5');
   await page.getByRole('button', { name: 'Suivant' }).click();
   await expect(page.getByRole('alert')).toHaveText('Répondez à cette question.');

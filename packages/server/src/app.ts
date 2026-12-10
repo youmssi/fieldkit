@@ -5,6 +5,7 @@
  * with the release; a form with a webhook also has each submission delivered there, signed.
  */
 import {
+  catalogueOf,
   check,
   ContractError,
   present,
@@ -62,10 +63,67 @@ function answersOf(body: unknown): Answers | null {
   return answers;
 }
 
+/** The key of a form listed by a catalogue: its decision's path, without `.json`, in dashes. */
+export function keyOf(decision: string): string {
+  return decision
+    .replace(/\.json$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 63);
+}
+
 export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
   const server = new Hono();
   const budget = limiter(config.rateLimit);
-  const forms = new Map(config.forms.map((form) => [form.key, form]));
+
+  /**
+   * The forms set by hand, then each decision a Donka project lists in its portal catalogue.
+   * The Runtime's rules document is cached, so this follows Studio within the contract's time
+   * to live. A decision already set by hand keeps its own key and settings.
+   */
+  async function settings(): Promise<FormSetting[]> {
+    const listed = [...config.forms];
+    const taken = new Set(listed.map((form) => form.key));
+    const sources = new Set(
+      listed.flatMap((form) =>
+        form.source.kind === 'donka' ? [`${form.source.project}/${form.source.decision}`] : [],
+      ),
+    );
+    for (const catalogue of config.catalogues) {
+      if (runtime === null) {
+        break;
+      }
+      let decisions: string[];
+      try {
+        decisions = await runtime.decisions(catalogue.project);
+      } catch (error) {
+        log.warn('catalogue unavailable', { project: catalogue.project, error: String(error) });
+        continue;
+      }
+      for (const decision of decisions) {
+        const source = { kind: 'donka' as const, project: catalogue.project, decision };
+        if (sources.has(`${source.project}/${decision}`)) {
+          continue;
+        }
+        if (catalogueOf(await runtime.contract(source)) === null) {
+          continue;
+        }
+        const key = keyOf(decision);
+        if (key === '' || taken.has(key)) {
+          log.warn('catalogue form skipped: its key is taken', { project: catalogue.project, decision, key });
+          continue;
+        }
+        taken.add(key);
+        listed.push({ key, source, webhook: catalogue.webhook, layout: catalogue.layout });
+      }
+    }
+    return listed;
+  }
+
+  async function find(key: string): Promise<FormSetting | undefined> {
+    return (await settings()).find((form) => form.key === key);
+  }
 
   server.use(async (context, next) => {
     await next();
@@ -118,13 +176,13 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
 
   server.get('/api/forms', async (context) => {
     const listed = [];
-    for (const setting of config.forms) {
+    for (const setting of await settings()) {
       try {
         const { contract } = await contractFor(setting);
         const hints = isObject(contract['x-donka']) ? contract['x-donka'] : {};
         const form = isObject(hints.form) ? hints.form : {};
         const title = isObject(form.title) ? form.title : { en: setting.key, fr: setting.key };
-        listed.push({ key: setting.key, title });
+        listed.push({ key: setting.key, title, catalogue: catalogueOf(contract) });
       } catch (error) {
         log.warn('form unavailable', { form: setting.key, error: String(error) });
       }
@@ -133,7 +191,7 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
   });
 
   server.get('/api/forms/:key/contract', async (context) => {
-    const setting = forms.get(context.req.param('key'));
+    const setting = await find(context.req.param('key'));
     if (!setting) {
       return context.json({ error: 'not_found' }, 404);
     }
@@ -152,7 +210,7 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
     '/api/forms/:key/submissions',
     bodyLimit({ maxSize: 16 * 1024, onError: (context) => context.json({ error: 'too_large' }, 413) }),
     async (context) => {
-      const setting = forms.get(context.req.param('key'));
+      const setting = await find(context.req.param('key'));
       if (!setting) {
         return context.json({ error: 'not_found' }, 404);
       }

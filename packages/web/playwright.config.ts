@@ -4,7 +4,7 @@ const server = {
   FIELDKIT_RUNTIME_URL: 'http://127.0.0.1:8099',
   FIELDKIT_RUNTIME_TOKEN: 'dnk_rt_demo',
   FIELDKIT_FORMS: JSON.stringify([
-    { key: 'pret-salarie', project: 'credit', decision: 'pret-salarie.json' },
+    { catalogue: 'credit' },
     { key: 'contact', file: 'e2e/contact.json', webhook: 'http://127.0.0.1:8099/hooks', layout: 'pages' },
   ]),
   FIELDKIT_WEBHOOK_SECRET: 'whsec_demo',

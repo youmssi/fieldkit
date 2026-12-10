@@ -1,10 +1,12 @@
 /** fieldkit-server's routes, as the page calls them. The page never talks to Donka or a webhook itself. */
-import type { Answers, Outcome, Problem, Texts } from '@donka/fieldkit-core';
+import type { Answers, Catalogue, Outcome, Problem, Texts } from '@donka/fieldkit-core';
 import type { Layout } from '@donka/fieldkit-react';
 
 export interface FormSummary {
   key: string;
   title: Texts;
+  /** Its entry in the organisation's portal, as published; `null` when none places it. */
+  catalogue: Catalogue | null;
 }
 
 export interface Decided {

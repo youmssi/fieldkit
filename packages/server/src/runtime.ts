@@ -24,6 +24,8 @@ export interface Evaluation {
 
 export interface Runtime {
   contract(source: DonkaSource): Promise<Record<string, unknown>>;
+  /** The decisions of a project that declare an input contract, as paths (`loans/salary.json`). */
+  decisions(project: string): Promise<string[]>;
   evaluate(source: DonkaSource, request: Record<string, unknown>, reference: string): Promise<Evaluation>;
 }
 
@@ -60,8 +62,20 @@ export function contractIn(document: unknown, decision: string): Record<string, 
   return isObject(context) ? context : null;
 }
 
+/** The decisions a rules document lists with an input contract. */
+export function decisionsIn(document: unknown): string[] {
+  if (!isObject(document) || !isObject(document.paths)) {
+    return [];
+  }
+  return Object.keys(document.paths)
+    .filter((path) => path.startsWith('/evaluate/'))
+    .map((path) => path.slice('/evaluate/'.length))
+    .filter((decision) => contractIn(document, decision) !== null);
+}
+
 export function runtime(config: RuntimeSettings, fetcher: Fetch = fetch): Runtime {
-  const cache = new Map<string, { at: number; contract: Record<string, unknown> }>();
+  // One rules document per project, kept for the contract's time to live.
+  const cache = new Map<string, { at: number; document: unknown }>();
 
   async function call(path: string, init: RequestInit = {}): Promise<Response> {
     try {
@@ -75,23 +89,31 @@ export function runtime(config: RuntimeSettings, fetcher: Fetch = fetch): Runtim
     }
   }
 
+  async function rules(project: string): Promise<unknown> {
+    const cached = cache.get(project);
+    if (cached && Date.now() - cached.at < config.contractTtlMs) {
+      return cached.document;
+    }
+    const response = await call(`/api/rules/${encodeURIComponent(project)}`);
+    if (!response.ok) {
+      throw new RuntimeUnavailable(`rules document answered ${response.status}`);
+    }
+    const document: unknown = await response.json();
+    cache.set(project, { at: Date.now(), document });
+    return document;
+  }
+
   return {
     async contract(source) {
-      const key = `${source.project}/${source.decision}`;
-      const cached = cache.get(key);
-      if (cached && Date.now() - cached.at < config.contractTtlMs) {
-        return cached.contract;
-      }
-      const response = await call(`/api/rules/${encodeURIComponent(source.project)}`);
-      if (!response.ok) {
-        throw new RuntimeUnavailable(`rules document answered ${response.status}`);
-      }
-      const contract = contractIn(await response.json(), source.decision);
+      const contract = contractIn(await rules(source.project), source.decision);
       if (contract === null) {
         throw new RuntimeUnavailable(`${source.decision} declares no input contract in ${source.project}`);
       }
-      cache.set(key, { at: Date.now(), contract });
       return contract;
+    },
+
+    async decisions(project) {
+      return decisionsIn(await rules(project));
     },
 
     async evaluate(source, request, reference) {
