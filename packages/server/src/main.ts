@@ -6,6 +6,7 @@ import { getConnInfo } from '@hono/node-server/conninfo';
 import { app } from './app.ts';
 import { ConfigError, loadConfig } from './config.ts';
 import { runtime } from './runtime.ts';
+import { webhooks } from './webhooks.ts';
 
 function line(level: string, message: string, fields: Record<string, unknown> = {}): void {
   process.stdout.write(`${JSON.stringify({ timestamp: new Date().toISOString(), level, message, ...fields })}\n`);
@@ -24,12 +25,22 @@ try {
   const config = loadConfig(process.env);
   const server = app({
     config,
-    runtime: runtime(config),
+    runtime:
+      config.runtime === null
+        ? null
+        : runtime({ ...config.runtime, contractTtlMs: config.contractTtlMs, timeoutMs: config.runtimeTimeoutMs }),
+    webhooks:
+      config.webhookSecret === null
+        ? null
+        : webhooks(
+            { secret: config.webhookSecret, delaysMs: config.webhookDelaysMs, timeoutMs: config.runtimeTimeoutMs },
+            log,
+          ),
     log,
     remote: (context) => getConnInfo(context).remote.address,
   });
   serve({ fetch: server.fetch, hostname: config.host, port: config.port }, (info) => {
-    log.info('fieldkit-server listening', { address: info.address, port: info.port, products: config.products.length });
+    log.info('fieldkit-server listening', { address: info.address, port: info.port, forms: config.forms.length });
   });
 } catch (error) {
   if (error instanceof ConfigError) {

@@ -1,7 +1,7 @@
-/** fieldkit-server's routes, as the page calls them. The page never talks to Donka itself. */
+/** fieldkit-server's routes, as the page calls them. The page never talks to Donka or a webhook itself. */
 import type { Answers, Outcome, Problem, Texts } from '@donka/fieldkit-core';
 
-export interface ProductSummary {
+export interface FormSummary {
   key: string;
   title: Texts;
 }
@@ -14,33 +14,48 @@ export interface Decided {
   documents: Texts[];
 }
 
+/** A form without a decision: the answers were received. */
+export interface Received {
+  kind: 'received';
+  reference: string;
+}
+
 export type Submitted =
   | Decided
+  | Received
   | { kind: 'invalid'; problems: Problem[] }
   | { kind: 'limited'; retryAfter: number }
   | { kind: 'unavailable' };
 
-export async function products(): Promise<ProductSummary[]> {
-  const response = await fetch('/api/products');
+export async function forms(): Promise<FormSummary[]> {
+  const response = await fetch('/api/forms');
   if (!response.ok) {
-    throw new Error(`products: ${String(response.status)}`);
+    throw new Error(`forms: ${String(response.status)}`);
   }
-  return ((await response.json()) as { products: ProductSummary[] }).products;
+  return ((await response.json()) as { forms: FormSummary[] }).forms;
 }
 
-export async function contract(key: string): Promise<Record<string, unknown>> {
-  const response = await fetch(`/api/products/${encodeURIComponent(key)}/contract`);
+export interface Served {
+  contract: Record<string, unknown>;
+  /** Whether the page leaves out identifying fields (a Donka release's self-service form). */
+  selfService: boolean;
+  /** Whether a decision answers the form (a Donka release), or the answers are only received. */
+  decides: boolean;
+}
+
+export async function contract(key: string): Promise<Served> {
+  const response = await fetch(`/api/forms/${encodeURIComponent(key)}/contract`);
   if (!response.ok) {
     throw new Error(`contract: ${String(response.status)}`);
   }
-  return ((await response.json()) as { contract: Record<string, unknown> }).contract;
+  return (await response.json()) as Served;
 }
 
 /** `website` is the hidden field only automated clients fill in. */
 export async function submit(key: string, answers: Answers, website: string): Promise<Submitted> {
   let response: Response;
   try {
-    response = await fetch(`/api/products/${encodeURIComponent(key)}/submissions`, {
+    response = await fetch(`/api/forms/${encodeURIComponent(key)}/submissions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ answers, website }),
@@ -49,7 +64,8 @@ export async function submit(key: string, answers: Answers, website: string): Pr
     return { kind: 'unavailable' };
   }
   if (response.ok) {
-    return { kind: 'decided', ...((await response.json()) as Omit<Decided, 'kind'>) };
+    const body = (await response.json()) as Omit<Decided, 'kind'> | Omit<Received, 'kind'>;
+    return 'outcome' in body ? { kind: 'decided', ...body } : { kind: 'received', reference: body.reference };
   }
   if (response.status === 422) {
     const body = (await response.json()) as { problems?: Problem[] };

@@ -1,5 +1,6 @@
 // A stand-in for the Donka Runtime in the browser journey: the rules document and evaluate routes,
 // behind the same token header. Its decision returns a reason that must never reach the page.
+// It also receives webhook deliveries at /hooks and lists them back on GET /hooks.
 import { createServer } from 'node:http';
 import process from 'node:process';
 const contract = {
@@ -78,7 +79,21 @@ const contract = {
     },
   },
 };
+const deliveries = [];
 createServer((req, res) => {
+  if (req.url === '/hooks') {
+    if (req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(deliveries));
+      return;
+    }
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      deliveries.push({ signature: req.headers['fieldkit-signature'], body: JSON.parse(body) });
+      res.writeHead(204).end();
+    });
+    return;
+  }
   if (req.headers['x-access-token'] !== 'dnk_rt_demo') {
     res.writeHead(401).end();
     return;

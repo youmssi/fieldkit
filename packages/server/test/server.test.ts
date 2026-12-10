@@ -16,6 +16,8 @@ import {
   loadConfig,
   referenceCode,
   runtime,
+  signature,
+  webhooks,
   type Config,
   type Fetch,
 } from '../src/index.ts';
@@ -63,9 +65,12 @@ const rulesDocument = {
 };
 
 const config: Config = {
-  runtimeUrl: 'http://runtime.internal',
-  runtimeToken: 'dnk_rt_secret',
-  products: [{ key: 'salary-loan', project: 'credit', decision: 'loans/salary.json' }],
+  runtime: { url: 'http://runtime.internal', token: 'dnk_rt_secret' },
+  forms: [
+    { key: 'salary-loan', source: { kind: 'donka', project: 'credit', decision: 'loans/salary.json' }, webhook: null },
+  ],
+  webhookSecret: null,
+  webhookDelaysMs: [0],
   host: '127.0.0.1',
   port: 8070,
   rateLimit: 3,
@@ -104,7 +109,14 @@ function server(decide: Parameters<typeof fakeRuntime>[0], overrides: Partial<Co
     info: (message: string) => logged.push(message),
     warn: (message: string) => logged.push(message),
   };
-  const instance = app({ config: merged, runtime: runtime(merged, fake.fetcher), log, remote: () => '10.0.0.7' });
+  const settings = { url: 'http://runtime.internal', token: 'dnk_rt_secret', contractTtlMs: 60_000, timeoutMs: 1_000 };
+  const instance = app({
+    config: merged,
+    runtime: runtime(settings, fake.fetcher),
+    webhooks: null,
+    log,
+    remote: () => '10.0.0.7',
+  });
   return { instance, calls: fake.calls, logged };
 }
 
@@ -121,7 +133,7 @@ async function submit(
   body: unknown,
   headers: Record<string, string> = {},
 ) {
-  return instance.request('/api/products/salary-loan/submissions', {
+  return instance.request('/api/forms/salary-loan/submissions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
@@ -129,15 +141,15 @@ async function submit(
 }
 
 describe('fieldkit-server', () => {
-  it('lists products by the title the release publishes, and serves their contract', async () => {
+  it('lists forms by the title the release publishes, and serves their contract', async () => {
     const { instance } = server(() => decided('approve'));
-    assert.deepEqual(await (await instance.request('/api/products')).json(), {
-      products: [{ key: 'salary-loan', title: { en: 'Salary loan', fr: 'Prêt aux salariés' } }],
+    assert.deepEqual(await (await instance.request('/api/forms')).json(), {
+      forms: [{ key: 'salary-loan', title: { en: 'Salary loan', fr: 'Prêt aux salariés' } }],
     });
-    const served = await instance.request('/api/products/salary-loan/contract');
+    const served = await instance.request('/api/forms/salary-loan/contract');
     assert.equal(served.headers.get('cache-control'), 'no-store');
-    assert.deepEqual(await served.json(), { contract });
-    assert.equal((await instance.request('/api/products/other/contract')).status, 404);
+    assert.deepEqual(await served.json(), { contract, selfService: true, decides: true });
+    assert.equal((await instance.request('/api/forms/other/contract')).status, 404);
   });
 
   it('asks the Runtime with its own token and returns only the published wording, with a reference', async () => {
@@ -215,6 +227,115 @@ describe('fieldkit-server', () => {
   });
 });
 
+const contactContract = {
+  type: 'object',
+  required: ['name', 'email'],
+  'x-donka': { form: { title: { en: 'Contact us', fr: 'Contactez-nous' } } },
+  properties: {
+    name: { type: 'string', minLength: 1, 'x-donka': { label: { en: 'Name', fr: 'Nom' } } },
+    email: { type: 'string', format: 'email', 'x-donka': { label: { en: 'Email', fr: 'E-mail' }, identifier: true } },
+  },
+};
+
+describe('a form from a file, with a webhook', () => {
+  function standalone(receive: (request: Request) => Response | Promise<Response>, delaysMs = [0]) {
+    const received: { body: string; signature: string | null }[] = [];
+    const logged: { message: string; fields?: Record<string, unknown> }[] = [];
+    const log = {
+      info: (message: string, fields?: Record<string, unknown>) => logged.push({ message, fields }),
+      warn: (message: string, fields?: Record<string, unknown>) => logged.push({ message, fields }),
+    };
+    const fetcher: Fetch = async (input, init) => {
+      const request = new Request(input, init);
+      received.push({ body: await request.clone().text(), signature: request.headers.get('fieldkit-signature') });
+      return receive(request);
+    };
+    const delivery = webhooks({ secret: 'whsec', delaysMs, timeoutMs: 1_000 }, log, fetcher, () => 1_700_000_000_000);
+    const instance = app({
+      config: {
+        ...config,
+        runtime: null,
+        forms: [
+          {
+            key: 'contact',
+            source: { kind: 'file', path: 'contact.json', contract: contactContract },
+            webhook: 'https://hooks.example.org/fieldkit',
+          },
+        ],
+        webhookSecret: 'whsec',
+      },
+      runtime: null,
+      webhooks: delivery,
+      log,
+      remote: () => '10.0.0.8',
+    });
+    return { instance, received, logged, delivery };
+  }
+
+  async function send(instance: ReturnType<typeof standalone>['instance'], answers: Record<string, unknown>) {
+    return instance.request('/api/forms/contact/submissions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answers }),
+    });
+  }
+
+  it('serves the form with no Runtime, asks every field, and answers with a reference only', async () => {
+    const { instance, received, delivery } = standalone(() => new Response('', { status: 204 }));
+    assert.deepEqual(await (await instance.request('/api/forms')).json(), {
+      forms: [{ key: 'contact', title: { en: 'Contact us', fr: 'Contactez-nous' } }],
+    });
+    assert.deepEqual(await (await instance.request('/api/forms/contact/contract')).json(), {
+      contract: contactContract,
+      selfService: false,
+      decides: false,
+    });
+    const invalid = await send(instance, { name: 'Awa', email: 'not-an-email' });
+    assert.equal(invalid.status, 422);
+
+    const response = await send(instance, { name: 'Awa', email: 'awa@example.org' });
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(body), ['reference']);
+
+    await delivery.settled();
+    assert.equal(received.length, 1);
+    const sent = JSON.parse(received[0]?.body ?? '{}') as Record<string, unknown>;
+    assert.equal(sent.form, 'contact');
+    assert.equal(sent.reference, body.reference);
+    assert.equal(sent.outcome, null);
+    assert.deepEqual(sent.answers, { name: 'Awa', email: 'awa@example.org' });
+    const [only] = received;
+    assert.ok(only);
+    assert.equal(only.signature, signature('whsec', only.body, 1_700_000_000));
+    assert.match(received[0]?.signature ?? '', /^t=1700000000,v1=[0-9a-f]{64}$/);
+  });
+
+  it('retries a failed delivery after each wait, logs every attempt, and gives up in the log', async () => {
+    let calls = 0;
+    const flaky = standalone(() => {
+      calls += 1;
+      return new Response('', { status: calls < 3 ? 502 : 200 });
+    }, [0, 1, 1]);
+    const first = await send(flaky.instance, { name: 'Awa', email: 'awa@example.org' });
+    assert.equal(first.status, 200);
+    await flaky.delivery.settled();
+    assert.equal(flaky.received.length, 3);
+    assert.deepEqual(
+      flaky.logged.filter((line) => line.message.startsWith('webhook')).map((line) => line.message),
+      ['webhook delivery failed', 'webhook delivery failed', 'webhook delivered'],
+    );
+
+    const down = standalone(() => {
+      throw new Error('connection refused');
+    }, [0, 1]);
+    assert.equal((await send(down.instance, { name: 'Awa', email: 'awa@example.org' })).status, 200);
+    await down.delivery.settled();
+    assert.equal(down.logged.at(-1)?.message, 'webhook delivery abandoned');
+    assert.equal(down.logged.at(-1)?.fields?.attempts, 2);
+  });
+});
+
 describe('contractIn', () => {
   it('reads the declared contract, and nothing when the decision declares none', () => {
     assert.deepEqual(contractIn(rulesDocument, 'loans/salary.json'), contract);
@@ -254,12 +375,14 @@ describe('loadConfig', () => {
   const env = {
     FIELDKIT_RUNTIME_URL: 'http://runtime:8080/',
     FIELDKIT_RUNTIME_TOKEN: 'dnk_rt_x',
-    FIELDKIT_PRODUCTS: '[{"key":"salary-loan","project":"credit","decision":"salary.json"}]',
+    FIELDKIT_FORMS: '[{"key":"salary-loan","project":"credit","decision":"salary.json"}]',
   };
 
   it('reads the settings with safe defaults: localhost, 20 submissions a minute', () => {
     const loaded = loadConfig(env);
-    assert.equal(loaded.runtimeUrl, 'http://runtime:8080');
+    assert.equal(loaded.runtime?.url, 'http://runtime:8080');
+    assert.deepEqual(loaded.forms[0]?.source, { kind: 'donka', project: 'credit', decision: 'salary.json' });
+    assert.equal(loaded.webhookSecret, null);
     assert.equal(loaded.host, '127.0.0.1');
     assert.equal(loaded.rateLimit, 20);
     assert.deepEqual(loaded.trustedProxies, []);
@@ -269,13 +392,37 @@ describe('loadConfig', () => {
     const file = join(mkdtempSync(join(tmpdir(), 'fieldkit-')), 'token');
     writeFileSync(file, 'dnk_rt_from_file\n');
     const withFile = { ...env, FIELDKIT_RUNTIME_TOKEN: undefined, FIELDKIT_RUNTIME_TOKEN_FILE: file };
-    assert.equal(loadConfig(withFile).runtimeToken, 'dnk_rt_from_file');
+    assert.equal(loadConfig(withFile).runtime?.token, 'dnk_rt_from_file');
     assert.throws(() => loadConfig({ ...env, FIELDKIT_RUNTIME_TOKEN_FILE: file }), /not both/);
+  });
+
+  it("accepts the first release's FIELDKIT_PRODUCTS", () => {
+    const loaded = loadConfig({ ...env, FIELDKIT_FORMS: undefined, FIELDKIT_PRODUCTS: env.FIELDKIT_FORMS });
+    assert.equal(loaded.forms[0]?.key, 'salary-loan');
+  });
+
+  it('needs no Runtime for forms from files, and a signing key once a form has a webhook', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'fieldkit-form-')), 'contact.json');
+    writeFileSync(file, JSON.stringify(contactContract));
+    const forms = JSON.stringify([{ key: 'contact', file, webhook: 'https://hooks.example.org/fieldkit' }]);
+    assert.throws(() => loadConfig({ FIELDKIT_FORMS: forms }), /FIELDKIT_WEBHOOK_SECRET/);
+    const loaded = loadConfig({ FIELDKIT_FORMS: forms, FIELDKIT_WEBHOOK_SECRET: 'whsec' });
+    assert.equal(loaded.runtime, null);
+    assert.equal(loaded.webhookSecret, 'whsec');
+    assert.deepEqual(loaded.webhookDelaysMs, [0, 5_000, 30_000, 120_000, 600_000]);
+    assert.deepEqual(loaded.forms[0]?.source, { kind: 'file', path: file, contract: contactContract });
+    writeFileSync(file, '{"type":"array"}');
+    assert.throws(() => loadConfig({ FIELDKIT_FORMS: forms, FIELDKIT_WEBHOOK_SECRET: 'whsec' }), /\.file:/);
   });
 
   it('stops on a missing or malformed setting, naming it', () => {
     assert.throws(() => loadConfig({ ...env, FIELDKIT_RUNTIME_URL: undefined }), ConfigError);
-    assert.throws(() => loadConfig({ ...env, FIELDKIT_PRODUCTS: '[{"key":"Bad Key"}]' }), /key/);
+    assert.throws(() => loadConfig({ ...env, FIELDKIT_FORMS: '[{"key":"Bad Key"}]' }), /key/);
+    assert.throws(() => loadConfig({ ...env, FIELDKIT_FORMS: '[{"key":"a"}]' }), /file, or a Donka project/);
+    assert.throws(
+      () => loadConfig({ ...env, FIELDKIT_PRODUCTS: env.FIELDKIT_FORMS }),
+      /FIELDKIT_FORMS or FIELDKIT_PRODUCTS/,
+    );
     assert.throws(() => loadConfig({ ...env, FIELDKIT_RATE_LIMIT: '0' }), /FIELDKIT_RATE_LIMIT/);
     assert.throws(() => loadConfig({ ...env, FIELDKIT_LISTEN: 'nowhere' }), /FIELDKIT_LISTEN/);
   });
