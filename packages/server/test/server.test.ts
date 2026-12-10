@@ -12,6 +12,8 @@ import {
   CONTENT_SECURITY_POLICY,
   ConfigError,
   contractIn,
+  decisionsIn,
+  keyOf,
   limiter,
   loadConfig,
   referenceCode,
@@ -71,6 +73,7 @@ const rulesDocument = {
 
 const config: Config = {
   runtime: { url: 'http://runtime.internal', token: 'dnk_rt_secret' },
+  catalogues: [],
   forms: [
     {
       key: 'salary-loan',
@@ -92,6 +95,48 @@ const config: Config = {
   webDir: null,
 };
 
+/** A project whose decisions Studio lists, or not, in the organisation's portal. */
+function listedContract(title: string, catalogue?: Record<string, unknown>) {
+  return {
+    type: 'object',
+    'x-donka': {
+      form: {
+        title: { en: title, fr: title },
+        result: { field: 'outcome', values: { approve: { outcome: 'favourable' } } },
+        ...(catalogue ? { catalogue } : {}),
+      },
+    },
+    properties: { amount: { type: 'number' } },
+  };
+}
+
+function operation(context: Record<string, unknown>) {
+  return {
+    post: {
+      'x-gorules': { hasInputSchema: true },
+      requestBody: { content: { 'application/json': { schema: { properties: { context } } } } },
+    },
+  };
+}
+
+const catalogueDocument = {
+  paths: {
+    '/evaluate/Personal/Salary_Loan.json': operation(
+      listedContract('Salary loan', {
+        section: { en: 'Individuals', fr: 'Particuliers' },
+        order: 2,
+        summary: { en: 'For employees', fr: 'Pour les salariés' },
+        minutes: 3,
+      }),
+    ),
+    '/evaluate/sme.json': operation(
+      listedContract('Business loan', { section: { en: 'Businesses', fr: 'Entreprises' }, order: 1 }),
+    ),
+    '/evaluate/internal-score.json': operation(listedContract('Internal score')),
+    '/evaluate/no-contract.json': { post: { 'x-gorules': { hasInputSchema: false } } },
+  },
+};
+
 interface Call {
   url: string;
   headers: Record<string, string>;
@@ -107,6 +152,9 @@ function fakeRuntime(decide: (context: Record<string, unknown>) => Response | Pr
     calls.push({ url, headers, body });
     if (url.endsWith('/api/rules/credit')) {
       return Response.json(rulesDocument);
+    }
+    if (url.endsWith('/api/rules/retail')) {
+      return Response.json(catalogueDocument);
     }
     return decide((body as { context: Record<string, unknown> }).context);
   };
@@ -152,11 +200,86 @@ async function submit(
   });
 }
 
+describe("a Donka project's catalogue", () => {
+  it('lists each decision Studio puts in the portal, with its entry, and serves it under a key from its path', async () => {
+    const { instance, calls } = server(() => decided('approve'), {
+      forms: [],
+      catalogues: [{ project: 'retail', webhook: null, layout: 'pages' }],
+    });
+    assert.deepEqual(await (await instance.request('/api/forms')).json(), {
+      forms: [
+        {
+          key: 'personal-salary-loan',
+          title: { en: 'Salary loan', fr: 'Salary loan' },
+          catalogue: {
+            section: { en: 'Individuals', fr: 'Particuliers' },
+            order: 2,
+            summary: { en: 'For employees', fr: 'Pour les salariés' },
+            minutes: 3,
+          },
+        },
+        {
+          key: 'sme',
+          title: { en: 'Business loan', fr: 'Business loan' },
+          catalogue: {
+            section: { en: 'Businesses', fr: 'Entreprises' },
+            order: 1,
+            summary: { en: '', fr: '' },
+          },
+        },
+      ],
+    });
+    const served = await instance.request('/api/forms/personal-salary-loan/contract');
+    assert.equal(served.status, 200);
+    assert.equal(((await served.json()) as { layout: string }).layout, 'pages');
+    assert.equal((await instance.request('/api/forms/internal-score/contract')).status, 404);
+
+    const sent = await instance.request('/api/forms/sme/submissions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answers: { amount: 1000 } }),
+    });
+    assert.equal(sent.status, 200);
+    assert.ok(calls.some((call) => call.url === 'http://runtime.internal/api/projects/retail/evaluate/sme.json'));
+    // The rules document is read once and kept for the contract's time to live.
+    assert.equal(calls.filter((call) => call.url.endsWith('/api/rules/retail')).length, 1);
+  });
+
+  it('keeps a decision set by hand under its own key, and lists the rest', async () => {
+    const { instance } = server(() => decided('approve'), {
+      forms: [
+        {
+          key: 'pret',
+          source: { kind: 'donka', project: 'retail', decision: 'sme.json' },
+          webhook: null,
+          layout: 'questions',
+        },
+      ],
+      catalogues: [{ project: 'retail', webhook: null, layout: 'questions' }],
+    });
+    const { forms } = (await (await instance.request('/api/forms')).json()) as { forms: { key: string }[] };
+    assert.deepEqual(
+      forms.map((form) => form.key),
+      ['pret', 'personal-salary-loan'],
+    );
+  });
+
+  it('names a decision by its path, in lowercase and dashes', () => {
+    assert.equal(keyOf('loans/Salary Loan.json'), 'loans-salary-loan');
+    assert.equal(keyOf('pret-salarie.json'), 'pret-salarie');
+  });
+
+  it('lists the decisions of a rules document that declare a contract', () => {
+    assert.deepEqual(decisionsIn(catalogueDocument), ['Personal/Salary_Loan.json', 'sme.json', 'internal-score.json']);
+    assert.deepEqual(decisionsIn(null), []);
+  });
+});
+
 describe('fieldkit-server', () => {
   it('lists forms by the title the release publishes, and serves their contract', async () => {
     const { instance } = server(() => decided('approve'));
     assert.deepEqual(await (await instance.request('/api/forms')).json(), {
-      forms: [{ key: 'salary-loan', title: { en: 'Salary loan', fr: 'Prêt aux salariés' } }],
+      forms: [{ key: 'salary-loan', title: { en: 'Salary loan', fr: 'Prêt aux salariés' }, catalogue: null }],
     });
     const served = await instance.request('/api/forms/salary-loan/contract');
     assert.equal(served.headers.get('cache-control'), 'no-store');
@@ -301,7 +424,7 @@ describe('a form from a file, with a webhook', () => {
   it('serves the form with no Runtime, asks every field, and answers with a reference only', async () => {
     const { instance, received, delivery } = standalone(() => new Response('', { status: 204 }));
     assert.deepEqual(await (await instance.request('/api/forms')).json(), {
-      forms: [{ key: 'contact', title: { en: 'Contact us', fr: 'Contactez-nous' } }],
+      forms: [{ key: 'contact', title: { en: 'Contact us', fr: 'Contactez-nous' }, catalogue: null }],
     });
     assert.deepEqual(await (await instance.request('/api/forms/contact/contract')).json(), {
       contract: contactContract,
@@ -512,6 +635,19 @@ describe('loadConfig', () => {
     assert.equal(loaded.forms[0].layout, 'questions');
     writeFileSync(file, '{"type":"array"}');
     assert.throws(() => loadConfig({ FIELDKIT_FORMS: forms, FIELDKIT_WEBHOOK_SECRET: 'whsec' }), /\.file:/);
+  });
+
+  it("lists a Donka project's catalogue, which needs the Runtime", () => {
+    const forms = '[{"catalogue":"retail","layout":"pages"}]';
+    assert.throws(() => loadConfig({ FIELDKIT_FORMS: forms }), /FIELDKIT_RUNTIME_URL/);
+    const loaded = loadConfig({ ...env, FIELDKIT_FORMS: forms });
+    assert.deepEqual(loaded.forms, []);
+    assert.deepEqual(loaded.catalogues, [{ project: 'retail', webhook: null, layout: 'pages' }]);
+    assert.throws(
+      () => loadConfig({ ...env, FIELDKIT_FORMS: '[{"catalogue":"retail","key":"loans"}]' }),
+      /a catalogue lists its own forms/,
+    );
+    assert.throws(() => loadConfig({ ...env, FIELDKIT_FORMS: '[{"catalogue":""}]' }), /\.catalogue:/);
   });
 
   it('stops on a missing or malformed setting, naming it', () => {

@@ -37,11 +37,22 @@ export interface FormSetting {
   layout: Layout;
 }
 
+/**
+ * Every decision of a Donka project that Studio lists in the portal (`x-donka.form.catalogue`),
+ * found in the Runtime's rules document: the catalogue follows Studio with nothing set here.
+ */
+export interface CatalogueSetting {
+  project: string;
+  webhook: string | null;
+  layout: Layout;
+}
+
 export const LAYOUTS = ['questions', 'pages'] as const;
 export type Layout = (typeof LAYOUTS)[number];
 
 export interface Config {
   forms: FormSetting[];
+  catalogues: CatalogueSetting[];
   /** The Donka Runtime; `null` when no form comes from Donka. */
   runtime: { url: string; token: string } | null;
   /** The key webhook deliveries are signed with; `null` when no form has a webhook. */
@@ -106,7 +117,7 @@ function positive(env: Env, name: string, fallback: number): number {
 const KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const EXAMPLE =
   '[{"key":"contact","file":"/forms/contact.json","webhook":"https://example.org/hooks/fieldkit"},' +
-  '{"key":"pret-salarie","project":"credit","decision":"pret-salarie.json"}]';
+  '{"key":"pret-salarie","project":"credit","decision":"pret-salarie.json"},{"catalogue":"credit"}]';
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -143,7 +154,7 @@ function source(entry: Record<string, unknown>, at: string): DonkaSource | FileS
   throw new ConfigError(`${at}: give a file, or a Donka project and decision`);
 }
 
-function forms(env: Env): FormSetting[] {
+function forms(env: Env): { forms: FormSetting[]; catalogues: CatalogueSetting[] } {
   if (env.FIELDKIT_FORMS && env.FIELDKIT_PRODUCTS) {
     throw new ConfigError('FIELDKIT_FORMS: set either FIELDKIT_FORMS or FIELDKIT_PRODUCTS, not both');
   }
@@ -163,10 +174,27 @@ function forms(env: Env): FormSetting[] {
     throw new ConfigError(`${name}: expected a non-empty list of forms`);
   }
   const seen = new Set<string>();
-  return parsed.map((item: unknown, index) => {
+  const listed: { forms: FormSetting[]; catalogues: CatalogueSetting[] } = { forms: [], catalogues: [] };
+  parsed.forEach((item: unknown, index) => {
     const at = `${name}[${String(index)}]`;
     const entry = isObject(item) ? item : {};
-    const { key, webhook, layout = 'questions' } = entry;
+    const { key, webhook, layout = 'questions', catalogue } = entry;
+    if (webhook !== undefined && (typeof webhook !== 'string' || !/^https?:\/\/[^/]/.test(webhook))) {
+      throw new ConfigError(`${at}.webhook: an http(s) URL`);
+    }
+    if (!LAYOUTS.includes(layout as Layout)) {
+      throw new ConfigError(`${at}.layout: "questions" (one question per screen) or "pages"`);
+    }
+    if (catalogue !== undefined) {
+      if (typeof catalogue !== 'string' || catalogue === '') {
+        throw new ConfigError(`${at}.catalogue: the Donka project whose catalogue is listed`);
+      }
+      if (key !== undefined || entry.file !== undefined || entry.decision !== undefined) {
+        throw new ConfigError(`${at}: a catalogue lists its own forms; give it no key, file or decision`);
+      }
+      listed.catalogues.push({ project: catalogue, webhook: webhook ?? null, layout: layout as Layout });
+      return;
+    }
     if (typeof key !== 'string' || !KEY.test(key)) {
       throw new ConfigError(`${at}.key: lowercase letters, digits and dashes`);
     }
@@ -174,14 +202,9 @@ function forms(env: Env): FormSetting[] {
       throw new ConfigError(`${name}: ${key} appears twice`);
     }
     seen.add(key);
-    if (webhook !== undefined && (typeof webhook !== 'string' || !/^https?:\/\/[^/]/.test(webhook))) {
-      throw new ConfigError(`${at}.webhook: an http(s) URL`);
-    }
-    if (!LAYOUTS.includes(layout as Layout)) {
-      throw new ConfigError(`${at}.layout: "questions" (one question per screen) or "pages"`);
-    }
-    return { key, source: source(entry, at), webhook: webhook ?? null, layout: layout as Layout };
+    listed.forms.push({ key, source: source(entry, at), webhook: webhook ?? null, layout: layout as Layout });
   });
+  return listed;
 }
 
 function brand(env: Env): Brand {
@@ -250,9 +273,9 @@ function listen(env: Env): { host: string; port: number } {
 }
 
 export function loadConfig(env: Env): Config {
-  const listed = forms(env);
+  const { forms: listed, catalogues } = forms(env);
   let runtime: Config['runtime'] = null;
-  if (listed.some((form) => form.source.kind === 'donka')) {
+  if (catalogues.length > 0 || listed.some((form) => form.source.kind === 'donka')) {
     const url = env.FIELDKIT_RUNTIME_URL;
     if (!url || !/^https?:\/\//.test(url)) {
       throw new ConfigError('FIELDKIT_RUNTIME_URL: required for a form from Donka, an http(s) URL');
@@ -261,8 +284,11 @@ export function loadConfig(env: Env): Config {
   }
   return {
     forms: listed,
+    catalogues,
     runtime,
-    webhookSecret: listed.some((form) => form.webhook !== null) ? secret(env, 'FIELDKIT_WEBHOOK_SECRET') : null,
+    webhookSecret: [...listed, ...catalogues].some((entry) => entry.webhook !== null)
+      ? secret(env, 'FIELDKIT_WEBHOOK_SECRET')
+      : null,
     webhookDelaysMs: delays(env),
     ...listen(env),
     rateLimit: positive(env, 'FIELDKIT_RATE_LIMIT', 20),

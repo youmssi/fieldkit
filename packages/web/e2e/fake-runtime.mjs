@@ -9,6 +9,13 @@ const contract = {
   'x-donka': {
     form: {
       title: { en: 'Salary loan', fr: 'Prêt aux salariés' },
+      // Studio's portal entry (DNK-103): the catalogue lists the decision with nothing set in Fieldkit.
+      catalogue: {
+        section: { en: 'Individuals', fr: 'Particuliers' },
+        order: 1,
+        summary: { en: 'For salaried employees', fr: 'Pour les salariés' },
+        minutes: 2,
+      },
       steps: [
         { title: { en: 'Your job', fr: 'Votre emploi' }, fields: ['sector', 'salary', 'domiciled'] },
         { title: { en: 'Your loan', fr: 'Votre prêt' }, fields: ['loan.amount', 'loan.months'] },

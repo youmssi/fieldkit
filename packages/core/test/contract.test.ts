@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
-import { ContractError, readContract, selfService, text } from '../src/index.ts';
+import { catalogueOf, ContractError, readContract, selfService, text } from '../src/index.ts';
 
 // The input contract of Studio's retail-credit starter pack, as published with its release.
 const retail = readFileSync(new URL('fixtures/retail-credit.schema.json', import.meta.url), 'utf8');
@@ -168,5 +168,29 @@ describe('readContract', () => {
       properties: { phone: { type: 'string', 'x-donka': { identifier: true } }, amount: { type: 'number' } },
     });
     assert.throws(() => selfService(required), /cannot ask for phone/);
+  });
+});
+
+describe('catalogueOf', () => {
+  it("reads the form's entry in the portal, and nothing for a form that has none", () => {
+    const entry = {
+      section: { en: 'Individuals', fr: 'Particuliers' },
+      order: 2,
+      summary: { fr: 'Pour les salariés' },
+      minutes: 3,
+    };
+    assert.deepEqual(catalogueOf({ type: 'object', 'x-donka': { form: { catalogue: entry } } }), {
+      section: { en: 'Individuals', fr: 'Particuliers' },
+      order: 2,
+      summary: { en: 'Pour les salariés', fr: 'Pour les salariés' },
+      minutes: 3,
+    });
+    assert.deepEqual(catalogueOf({ 'x-donka': { form: { catalogue: { minutes: 0 } } } }), {
+      section: { en: '', fr: '' },
+      order: 0,
+      summary: { en: '', fr: '' },
+    });
+    assert.equal(catalogueOf({ type: 'object' }), null);
+    assert.equal(catalogueOf('nothing'), null);
   });
 });

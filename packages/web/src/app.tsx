@@ -7,11 +7,14 @@ import { Card, CardContent } from '@donka/fieldkit-ui/components/card';
 import { useEffect, useRef, useState } from 'react';
 
 import { contract, forms, submit, type Decided, type FormSummary } from './api.ts';
+import { sections } from './catalogue.ts';
 import { applyAppearance, brand, FIELDKIT, type BrandSummary } from './brand.ts';
 
 const WORDS = {
   en: {
     choose: 'Choose a form',
+    minutes: (count: number) => `About ${String(count)} min`,
+    others: 'Others',
     loading: 'Loading…',
     unavailable: 'This service is unavailable for the moment. Your answers are kept; try again shortly.',
     retry: 'Try again',
@@ -28,6 +31,8 @@ const WORDS = {
   },
   fr: {
     choose: 'Choisissez un formulaire',
+    minutes: (count: number) => `Environ ${String(count)} min`,
+    others: 'Autres',
     loading: 'Chargement…',
     unavailable: 'Ce service est momentanément indisponible. Vos réponses sont conservées ; réessayez dans un instant.',
     retry: 'Réessayer',
@@ -196,20 +201,40 @@ export function App() {
       {screen.kind === 'choose' ? (
         <section className="flex flex-col gap-4">
           <h1 className="text-2xl font-semibold tracking-tight">{words.choose}</h1>
-          <ul className="grid gap-3">
-            {screen.list.map((summary) => (
-              <li key={summary.key}>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="h-auto min-h-14 w-full justify-start px-4 text-left text-base whitespace-normal"
-                  onClick={() => void open(summary)}
-                >
-                  {text(summary.title, locale)}
-                </Button>
-              </li>
-            ))}
-          </ul>
+          {sections(screen.list).map((section, _, all) => (
+            <div key={section.title ? `${section.title.en}/${section.title.fr}` : ''} className="flex flex-col gap-3">
+              {/* Forms no catalogue places are named apart only when there are sections. */}
+              {section.title || all.length > 1 ? (
+                <h2 className="text-sm font-medium tracking-wide text-muted-foreground uppercase">
+                  {section.title ? text(section.title, locale) : words.others}
+                </h2>
+              ) : null}
+              <ul className="grid gap-3">
+                {section.forms.map((summary) => {
+                  const summaryText = summary.catalogue ? text(summary.catalogue.summary, locale) : '';
+                  const minutes = summary.catalogue?.minutes;
+                  return (
+                    <li key={summary.key}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="h-auto min-h-14 w-full flex-col items-start gap-1 px-4 py-3 text-left text-base whitespace-normal"
+                        onClick={() => void open(summary)}
+                      >
+                        <span className="font-medium">{text(summary.title, locale)}</span>
+                        {summaryText ? (
+                          <span className="text-sm font-normal text-muted-foreground">{summaryText}</span>
+                        ) : null}
+                        {minutes === undefined ? null : (
+                          <span className="text-xs font-normal text-muted-foreground">{words.minutes(minutes)}</span>
+                        )}
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
         </section>
       ) : null}
 

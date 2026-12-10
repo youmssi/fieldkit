@@ -252,3 +252,33 @@ export function selfService(form: Form): Form {
     .filter((step) => step.fields.length > 0);
   return { ...form, fields: form.fields.filter((item) => kept.has(item.path)), steps };
 }
+
+/**
+ * A form's entry in the organisation's portal (Studio's DNK-103): its section, its order within
+ * the section, a summary and how long answering takes. Published on the contract's root under
+ * `x-donka.form.catalogue`; a form without one is not part of the catalogue.
+ */
+export interface Catalogue {
+  section: Texts;
+  order: number;
+  summary: Texts;
+  /** Minutes; absent when the owner did not say. */
+  minutes?: number;
+}
+
+/** The portal entry a contract carries, or `null`. */
+export function catalogueOf(contract: unknown): Catalogue | null {
+  const form = isObject(contract) ? hints(contract).form : undefined;
+  const entry = isObject(form) ? form.catalogue : undefined;
+  if (!isObject(entry)) {
+    return null;
+  }
+  const order = number(entry.order) ?? 0;
+  const minutes = number(entry.minutes);
+  return {
+    section: texts(entry.section),
+    order,
+    summary: texts(entry.summary),
+    ...(minutes !== undefined && minutes > 0 ? { minutes } : {}),
+  };
+}
