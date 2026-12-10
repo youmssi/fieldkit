@@ -26,7 +26,8 @@ import { checkContract } from './contract-check.ts';
 import { servePage } from './page.ts';
 import { EMBED_SCRIPT, NOT_FOUND_PAGE, publicAddress, qrSvg } from './portal.ts';
 import { RuntimeRefused, RuntimeUnavailable, type Runtime } from './runtime.ts';
-import { DraftRefused, FORM_KEY, KeyTaken, type Store } from './stored.ts';
+import { responsesCsv } from './csv.ts';
+import { DraftRefused, FORM_KEY, KeyTaken, type ResponseFilter, type Store } from './stored.ts';
 import type { Webhooks } from './webhooks.ts';
 
 export interface Log {
@@ -113,6 +114,7 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
             closed: null,
             // A form built in the editor may be embedded on any site served over HTTPS.
             embed: ['https:'],
+            stored: { id: form.id, version: form.version },
           });
         }
       } catch (error) {
@@ -322,6 +324,10 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
       return context.json({ error: 'invalid' }, 400);
     }
     const key = typeof body.key === 'string' ? body.key : undefined;
+    if (body.retentionDays !== undefined && typeof body.retentionDays !== 'number') {
+      return context.json({ error: 'invalid' }, 400);
+    }
+    const retentionDays = typeof body.retentionDays === 'number' ? body.retentionDays : undefined;
     if (key !== undefined && FORM_KEY.test(key) && (await reserved(key))) {
       return context.json({ error: 'key_taken' }, 409);
     }
@@ -329,11 +335,125 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
       const form = await member.store.save(member.workspace, member.user, context.req.param('id'), {
         contract: body.contract,
         ...(key === undefined ? {} : { key }),
+        ...(retentionDays === undefined ? {} : { retentionDays }),
       });
       return form === null ? context.json({ error: 'not_found' }, 404) : context.json(form);
     } catch (error) {
       return refused(context, error);
     }
+  });
+
+  // A form's responses (DNK-98): read, opened one by one, deleted, exported; each is audited.
+  const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+  /** The filter a request names, or `null` when one of its days is not a date. */
+  function filterOf(context: Context): ResponseFilter | null {
+    const filter: ResponseFilter = {};
+    for (const name of ['from', 'to'] as const) {
+      const value = context.req.query(name);
+      if (value !== undefined && value !== '') {
+        if (!DAY.test(value) || Number.isNaN(Date.parse(value))) {
+          return null;
+        }
+        filter[name] = value;
+      }
+    }
+    const reference = context.req.query('reference')?.trim().slice(0, 32);
+    if (reference !== undefined && reference !== '') {
+      filter.reference = reference;
+    }
+    return filter;
+  }
+
+  server.get('/api/workspaces/:workspace/forms/:id/responses', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const filter = filterOf(context);
+    if (filter === null) {
+      return context.json({ error: 'invalid' }, 400);
+    }
+    const limit = Math.min(Math.max(Number(context.req.query('limit') ?? 50) || 50, 1), 100);
+    const offset = Math.max(Number(context.req.query('offset') ?? 0) || 0, 0);
+    const id = context.req.param('id');
+    const found = await member.store.responses(
+      member.workspace,
+      member.user,
+      id,
+      filter,
+      { limit, offset },
+      'responses.list',
+    );
+    if (found === null) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    return context.json({ ...found, contract: await member.store.latestContract(member.workspace, id) });
+  });
+
+  server.get('/api/workspaces/:workspace/forms/:id/responses.csv', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const filter = filterOf(context);
+    if (filter === null) {
+      return context.json({ error: 'invalid' }, 400);
+    }
+    const id = context.req.param('id');
+    const found = await member.store.responses(
+      member.workspace,
+      member.user,
+      id,
+      filter,
+      { limit: null, offset: 0 },
+      'responses.export',
+    );
+    if (found === null) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    const contract = await member.store.latestContract(member.workspace, id);
+    let columns: string[] = [];
+    try {
+      // In the order the form asks them, page by page.
+      columns = contract === null ? [] : readContract(contract).steps.flatMap((step) => step.fields);
+    } catch {
+      // A version that cannot be read gives no order: the answers' own names are the columns.
+    }
+    const form = await member.store.get(member.workspace, id);
+    const name = `${form?.key ?? 'responses'}-${new Date().toISOString().slice(0, 10)}.csv`;
+    return context.body(responsesCsv(columns, found.responses), 200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="${name}"`,
+    });
+  });
+
+  server.get('/api/workspaces/:workspace/forms/:id/responses/:response', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const found = await member.store.response(
+      member.workspace,
+      member.user,
+      context.req.param('id'),
+      context.req.param('response'),
+    );
+    return found === null ? context.json({ error: 'not_found' }, 404) : context.json(found);
+  });
+
+  server.delete('/api/workspaces/:workspace/forms/:id/responses/:response', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const removed = await member.store.removeResponse(
+      member.workspace,
+      member.user,
+      context.req.param('id'),
+      context.req.param('response'),
+    );
+    return removed ? context.body(null, 204) : context.json({ error: 'not_found' }, 404);
   });
 
   server.post('/api/workspaces/:workspace/forms/:id/publish', async (context) => {
@@ -536,6 +656,15 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
         }
       } else {
         log.info('submission received', { form: setting.key, reference });
+      }
+      // A form built in the editor keeps its responses; the respondent hears if that failed.
+      if (setting.stored !== undefined && stored !== null) {
+        try {
+          await stored.record(setting.stored.id, setting.stored.version, reference, request);
+        } catch (error) {
+          log.warn('response not kept', { form: setting.key, reference, error: String(error) });
+          return context.json({ error: 'unavailable' }, 503);
+        }
       }
       if (setting.webhook !== null && webhooks !== null) {
         webhooks.send(setting.webhook, {

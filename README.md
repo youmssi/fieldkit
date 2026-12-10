@@ -131,6 +131,33 @@ stays theirs. A form from Donka Studio or another tool opens read-only. Each cha
 | `GET`, `PUT`, `DELETE /api/workspaces/{workspace}/forms/{id}` | One form's draft; `PUT { contract, key? }` saves it, `409` when the key is taken |
 | `POST /api/workspaces/{workspace}/forms/{id}/publish`         | Publishes the draft as the next version; `422` lists what is missing             |
 
+### A form's responses
+
+Fieldkit keeps the responses to the forms built in its editor (DNK-98). A Donka form's
+submissions are followed up in Studio, and a form from a file sends them to its webhook. A
+workspace's members open them from the form:
+
+- a table, newest first, has a column for each question in the order the form asks them;
+- the table filters by the day responses came and searches by reference;
+- one response opens in full and can be deleted;
+- the CSV export takes what the filter shows.
+
+The export is UTF-8 with a byte order mark and a header row: `reference`, `received_at`,
+`version`, then each question's answer name. A list of choices is joined with `; `. A cell starting
+with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so a spreadsheet does not
+run it as a formula.
+
+Each form keeps its responses 12 months by default, and its editor sets 30 days to 10 years. The
+server deletes older ones when it starts, then every hour. Reading, opening, exporting and deleting
+responses are written to `fieldkit_audit` with who did it (`form.responses.list`,
+`form.response.read`, `form.responses.export`, `form.response.delete`).
+
+| Route                                                                       | Purpose                                                                                        |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `GET /api/workspaces/{workspace}/forms/{id}/responses`                      | `?from=YYYY-MM-DD&to=YYYY-MM-DD&reference=…&limit=&offset=` → `{ total, responses, contract }` |
+| `GET`, `DELETE /api/workspaces/{workspace}/forms/{id}/responses/{response}` | One response in full; deletes it                                                               |
+| `GET /api/workspaces/{workspace}/forms/{id}/responses.csv`                  | The CSV export, with the same filters                                                          |
+
 ### Webhooks
 
 Each submission to a form with a webhook is posted there as JSON:
@@ -139,8 +166,8 @@ describes them and `outcome` `null` for a form without a decision. The header
 `Fieldkit-Signature: t=<unix seconds>,v1=<hex>` carries an HMAC-SHA256 of `<t>.<body>` keyed with
 `FIELDKIT_WEBHOOK_SECRET`; recompute it and refuse a `t` older than a few minutes. A delivery that
 fails is retried after each wait of `FIELDKIT_WEBHOOK_RETRY_SECONDS`, every attempt is logged, and
-the respondent never waits for it. Deliveries under way are lost if the server stops; Fieldkit's
-own response store (DNK-98) keeps them.
+the respondent never waits for it. Deliveries under way are lost if the server stops; a form built
+in the editor keeps its responses in Fieldkit's own store.
 
 ## Development
 

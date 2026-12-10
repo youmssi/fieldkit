@@ -27,9 +27,27 @@ try {
   const config = loadConfig(process.env);
   const signIn =
     config.accounts === null ? null : await accounts(config.accounts, smtpMailer(config.accounts.mail), log);
+  const forms = signIn === null ? null : await store(signIn.pool);
+  if (forms !== null) {
+    // Responses older than their form keeps them are deleted at start, then every hour.
+    const purge = () => {
+      forms.purge().then(
+        (count) => {
+          if (count > 0) {
+            log.info('responses past their retention deleted', { count });
+          }
+        },
+        (error: unknown) => {
+          log.warn('retention purge failed', { error: String(error) });
+        },
+      );
+    };
+    purge();
+    setInterval(purge, 60 * 60 * 1000).unref();
+  }
   const server = app({
     accounts: signIn,
-    stored: signIn === null ? null : await store(signIn.pool),
+    stored: forms,
     config,
     runtime:
       config.runtime === null

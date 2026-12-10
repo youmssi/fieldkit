@@ -22,6 +22,7 @@ import {
   type Accounts,
   type Config,
   type Mail,
+  type Store,
 } from '../src/index.ts';
 
 const DATABASE = process.env.FIELDKIT_TEST_DATABASE_URL;
@@ -214,6 +215,7 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
   const mails: Mail[] = [];
   let signIn: Accounts;
   let server: ReturnType<typeof app>;
+  let forms: Store;
   let provider: Awaited<ReturnType<typeof identityProvider>>;
 
   before(async () => {
@@ -242,7 +244,7 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
     };
     server = app({
       config: { ...base, accounts: settings, forms: [fixed] },
-      stored: await store(signIn.pool),
+      stored: (forms = await store(signIn.pool)),
       runtime: null,
       webhooks: null,
       log: silent,
@@ -539,6 +541,108 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
       audit.rows.map((row) => row.action),
       ['form.create', 'form.save', 'form.publish', 'form.save', 'form.delete'],
     );
+    assert.ok(audit.rows.every((row) => row.actor !== null));
+  });
+  it('keeps an editor form’s responses: listed, filtered, opened, deleted, exported, and purged (DNK-98)', async () => {
+    const owner = new Browser(server, '203.0.113.60');
+    await owner.call('/api/auth/sign-in/email', { email: 'amina@bank.example', password: 'a brand new long password' });
+    const workspace = String(
+      (await owner.call('/api/auth/organization/create', { name: 'Answers', slug: 'answers-1' })).json.id,
+    );
+    const forms_ = `/api/workspaces/${workspace}/forms`;
+    const draft = newDraft({ en: 'Feedback', fr: 'Avis' });
+    const comment = { ...newQuestion('short', new Set()), label: { en: 'Comment', fr: 'Commentaire' } };
+    const topics = { ...newQuestion('multiple', new Set(['short'])), label: { en: 'Topics', fr: 'Sujets' } };
+    // Asked in this order, which the export follows.
+    draft.pages[0]?.questions.push(topics, comment);
+    const id = String((await owner.call(forms_, { key: 'feedback', contract: contractOf(draft) })).json.id);
+    assert.equal((await owner.call(`${forms_}/${id}/publish`, {})).status, 200);
+    assert.equal(
+      (await owner.call(`${forms_}/${id}`, { contract: contractOf(draft), retentionDays: 10 }, 'en', 'PUT')).status,
+      422,
+    );
+    const kept = await owner.call(`${forms_}/${id}`, { contract: contractOf(draft), retentionDays: 30 }, 'en', 'PUT');
+    assert.equal(kept.json.retentionDays, 30);
+
+    const references: string[] = [];
+    for (const answers of [
+      { [comment.key]: '=HYPERLINK("http://evil.example")', [topics.key]: ['option_1', 'option_2'] },
+      { [comment.key]: 'Très "bien"' },
+      { [topics.key]: ['option_2'] },
+    ]) {
+      const sent = await server.request(
+        '/api/forms/feedback/submissions',
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answers }) },
+        { address: '203.0.113.61' },
+      );
+      references.push(((await sent.json()) as { reference: string }).reference);
+    }
+
+    // Only members read them.
+    assert.equal((await new Browser(server).call(`${forms_}/${id}/responses`)).status, 401);
+    const listed = await owner.call(`${forms_}/${id}/responses`);
+    assert.equal(listed.json.total, 3);
+    const rows = listed.json.responses as { id: string; reference: string; version: number; answers: object }[];
+    assert.deepEqual(
+      rows.map((row) => row.reference),
+      [...references].reverse(),
+    );
+    assert.ok(rows.every((row) => row.version === 1));
+    assert.notEqual(listed.json.contract, null);
+
+    const one = references[1] ?? '';
+    const searched = await owner.call(`${forms_}/${id}/responses?reference=${one.slice(-4).toLowerCase()}`);
+    assert.deepEqual(
+      (searched.json.responses as { reference: string }[]).map((row) => row.reference),
+      [one],
+    );
+    const today = new Date().toISOString().slice(0, 10);
+    assert.equal((await owner.call(`${forms_}/${id}/responses?from=${today}&to=${today}`)).json.total, 3);
+    assert.equal((await owner.call(`${forms_}/${id}/responses?to=2000-01-01`)).json.total, 0);
+    assert.equal((await owner.call(`${forms_}/${id}/responses?from=yesterday`)).status, 400);
+
+    const opened = await owner.call(`${forms_}/${id}/responses/${rows[1]?.id ?? ''}`);
+    assert.deepEqual(opened.json.answers, { [comment.key]: 'Très "bien"' });
+
+    // The export: UTF-8 with a mark, a header, formulas neutralised, quotes doubled.
+    const exported = await server.request(`${ORIGIN}${forms_}/${id}/responses.csv`, {
+      headers: { cookie: [...owner.cookies].map(([name, value]) => `${name}=${value}`).join('; ') },
+    });
+    assert.equal(exported.headers.get('content-type'), 'text/csv; charset=utf-8');
+    assert.match(
+      exported.headers.get('content-disposition') ?? '',
+      /attachment; filename="feedback-\d{4}-\d{2}-\d{2}\.csv"/,
+    );
+    const csv = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await exported.arrayBuffer());
+    assert.ok(csv.startsWith('\uFEFF"reference","received_at","version","multiple","short"\r\n'));
+    assert.ok(csv.includes(`"option_1; option_2","'=HYPERLINK(""http://evil.example"")"`));
+    assert.ok(csv.includes('"","Très ""bien"""'));
+    assert.equal(csv.trimEnd().split('\r\n').length, 4);
+
+    assert.equal(
+      (await owner.call(`${forms_}/${id}/responses/${rows[0]?.id ?? ''}`, undefined, 'en', 'DELETE')).status,
+      204,
+    );
+    assert.equal((await owner.call(`${forms_}/${id}/responses`)).json.total, 2);
+
+    // Older than the form keeps them: deleted.
+    await signIn.pool.query(
+      `update fieldkit_responses set received_at = now() - interval '31 days' where reference = $1`,
+      [references[0] === rows[0]?.reference ? references[1] : references[0]],
+    );
+    assert.equal(await forms.purge(), 1);
+    assert.equal((await owner.call(`${forms_}/${id}/responses`)).json.total, 1);
+
+    const audit = await signIn.pool.query<{ action: string; actor: string | null }>(
+      `select action, actor from fieldkit_audit where workspace = $1 and action like 'form.respon%' order by id`,
+      [workspace],
+    );
+    assert.deepEqual([...new Set(audit.rows.map((row) => row.action))].sort(), [
+      'form.response.delete',
+      'form.response.read',
+      'form.responses.export',
+      'form.responses.list',
+    ]);
     assert.ok(audit.rows.every((row) => row.actor !== null));
   });
 });

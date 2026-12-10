@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+
 import { expect, test } from '@playwright/test';
 
 test('a form owner builds a form, sees it on a phone, publishes it, and someone answers it', async ({ page }, info) => {
@@ -50,6 +52,9 @@ test('a form owner builds a form, sees it on a phone, publishes it, and someone 
     .getByLabel('Français')
     .fill('Nous vous écrivons bientôt.');
   await page.getByRole('checkbox', { name: 'Utiliser la couleur de l’organisation' }).uncheck();
+  await expect(page.getByRole('combobox', { name: 'Conserver les réponses' })).toHaveText('12 mois');
+  await page.getByRole('combobox', { name: 'Conserver les réponses' }).click();
+  await page.getByRole('option', { name: '6 mois' }).click();
 
   // The preview shows the questions in their order, at a phone's width.
   await page.getByRole('button', { name: 'Téléphone' }).click();
@@ -80,5 +85,32 @@ test('a form owner builds a form, sees it on a phone, publishes it, and someone 
   await page.getByRole('button', { name: 'Envoyer' }).click();
   await expect(page.getByRole('heading', { name: 'Bienvenue au club' })).toBeVisible();
   await expect(page.getByText('Nous vous écrivons bientôt.')).toBeVisible();
-  await expect(page.getByText(/^FK-[0-9A-Z]{4}-[0-9A-Z]{4}$/)).toBeVisible();
+  const reference = (await page.getByText(/^FK-[0-9A-Z]{4}-[0-9A-Z]{4}$/).textContent()) ?? '';
+
+  // The owner reads it among the form's responses, opens it, exports them, then deletes it.
+  await page.goto('/account');
+  await page.getByRole('link', { name: '1 réponse · Rejoindre le club' }).click();
+  await expect(page.getByRole('heading', { name: 'Réponses' })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Quels genres ?' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Romans, Poésie' })).toBeVisible();
+  await page.getByLabel('Référence').fill(reference.slice(-4));
+  await page.getByRole('button', { name: 'Rechercher' }).click();
+  await expect(page.getByText('1 sur 1 réponses')).toBeVisible();
+  await page.getByRole('button', { name: `Ouvrir ${reference}` }).click();
+  await expect(page.getByRole('heading', { name: reference })).toBeVisible();
+  await expect(page.getByRole('definition').filter({ hasText: 'Je lis beaucoup.' })).toBeVisible();
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link', { name: 'Exporter en CSV' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toMatch(new RegExp(`^${key}-\\d{4}-\\d{2}-\\d{2}\\.csv$`));
+  const csv = await readFile(await download.path(), 'utf8');
+  expect(csv).toContain(`"${reference}"`);
+  expect(csv).toContain('"option_1; option_2"');
+
+  page.once('dialog', (dialog) => void dialog.accept());
+  await page.getByRole('button', { name: 'Supprimer cette réponse' }).click();
+  await expect(page.getByText(`La réponse ${reference} a été supprimée.`)).toBeVisible();
+  await expect(page.getByText('Aucune réponse ne correspond.')).toBeVisible();
 });

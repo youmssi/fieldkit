@@ -24,6 +24,11 @@ describe('the account area’s addresses (DNK-96)', () => {
       id: 'f-2',
     });
     expect(accountRouteOf('/account/workspaces/w1/forms/../x', '')).toEqual({ kind: 'home' });
+    expect(accountRouteOf('/account/workspaces/w1/forms/f-2/responses', '')).toEqual({
+      kind: 'responses',
+      workspace: 'w1',
+      id: 'f-2',
+    });
   });
 
   it('never sends someone who signs in to another site', () => {
