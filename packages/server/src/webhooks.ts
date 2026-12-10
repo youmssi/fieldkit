@@ -18,6 +18,8 @@ export interface Delivery {
   answers: Record<string, unknown>;
   /** The outcome a Donka decision gave, or `null` for a form without a decision. */
   outcome: string | null;
+  /** The consent the respondent gave, or `null` when the portal asks for none (DNK-93). */
+  consent: { at: string; text: { en: string; fr: string } } | null;
 }
 
 export interface WebhookLog {

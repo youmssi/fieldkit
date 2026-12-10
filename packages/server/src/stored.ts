@@ -42,6 +42,7 @@ create table if not exists fieldkit_responses (
   answers jsonb not null
 );
 create index if not exists fieldkit_responses_form on fieldkit_responses (form, received_at desc);
+alter table fieldkit_responses add column if not exists consent jsonb;
 `;
 
 /** How long a form keeps its responses, in days: 12 months unless its owners choose otherwise. */
@@ -78,12 +79,20 @@ export interface Published {
   contract: Json;
 }
 
+/** The consent a respondent gave (DNK-93): the words they agreed to, and when. */
+export interface Consent {
+  at: string;
+  text: { en: string; fr: string };
+}
+
 export interface StoredResponse {
   id: string;
   reference: string;
   version: number;
   receivedAt: string;
   answers: Json;
+  /** `null` when the portal asks for no consent. */
+  consent: Consent | null;
 }
 
 /** Which responses to read: received between two days (inclusive), or whose reference contains a text. */
@@ -99,6 +108,7 @@ interface ResponseRow {
   version: number;
   received_at: Date;
   answers: Json;
+  consent: Consent | null;
 }
 
 function responseOf(row: ResponseRow): StoredResponse {
@@ -108,6 +118,7 @@ function responseOf(row: ResponseRow): StoredResponse {
     version: row.version,
     receivedAt: row.received_at.toISOString(),
     answers: row.answers,
+    consent: row.consent,
   };
 }
 
@@ -330,10 +341,16 @@ export async function store(pool: pg.Pool) {
     },
 
     /** Keeps a response to a published version (DNK-98). */
-    async record(form: string, version: number, reference: string, answers: Json): Promise<void> {
+    async record(
+      form: string,
+      version: number,
+      reference: string,
+      answers: Json,
+      consent: Consent | null = null,
+    ): Promise<void> {
       await pool.query(
-        'insert into fieldkit_responses (id, form, version, reference, answers) values ($1, $2, $3, $4, $5)',
-        [randomUUID(), form, version, reference, answers],
+        'insert into fieldkit_responses (id, form, version, reference, answers, consent) values ($1, $2, $3, $4, $5, $6)',
+        [randomUUID(), form, version, reference, answers, consent],
       );
     },
 
@@ -387,7 +404,7 @@ export async function store(pool: pg.Pool) {
       values.push(page.offset);
       const offset = at();
       const { rows } = await pool.query<ResponseRow>(
-        `select id, reference, version, received_at, answers from fieldkit_responses where ${clause}
+        `select id, reference, version, received_at, answers, consent from fieldkit_responses where ${clause}
          order by received_at desc, id limit ${limit} offset ${offset}`,
         values,
       );
@@ -398,7 +415,7 @@ export async function store(pool: pg.Pool) {
     /** One response in full; who opened it is audited. */
     async response(workspace: string, actor: string, id: string, response: string): Promise<StoredResponse | null> {
       const { rows } = await pool.query<ResponseRow>(
-        `select r.id, r.reference, r.version, r.received_at, r.answers
+        `select r.id, r.reference, r.version, r.received_at, r.answers, r.consent
          from fieldkit_responses r join fieldkit_forms f on f.id = r.form
          where f.workspace = $1 and f.id = $2 and r.id = $3`,
         [workspace, id, response],

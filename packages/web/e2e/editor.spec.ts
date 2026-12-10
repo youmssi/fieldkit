@@ -101,6 +101,8 @@ test('a form owner builds a form, sees it on a phone, publishes it, and someone 
   await page.getByRole('button', { name: `Ouvrir ${reference}` }).click();
   await expect(page.getByRole('heading', { name: reference })).toBeVisible();
   await expect(page.getByRole('definition').filter({ hasText: 'Je lis beaucoup.' })).toBeVisible();
+  // The consent the respondent ticked is kept with the answers, in the words they read.
+  await expect(page.getByText(/^Consentement donné le .*Banque Démo utilise vos réponses/)).toBeVisible();
 
   const [download] = await Promise.all([
     page.waitForEvent('download'),

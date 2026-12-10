@@ -110,7 +110,7 @@ describe('App', () => {
     expect(screen.getByText('Éligible a priori')).toBeVisible();
     expect(calls.at(-1)).toEqual({
       url: '/api/forms/salary-loan/submissions',
-      body: { answers: { income: 450000 }, website: '' },
+      body: { answers: { income: 450000 }, website: '', consent: false },
     });
     expect(localStorage.getItem('fieldkit:answers:salary-loan')).toBeNull();
   });

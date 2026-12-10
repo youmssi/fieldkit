@@ -23,7 +23,7 @@ export { CONTENT_SECURITY_POLICY, contentSecurityPolicy, servePage } from './pag
 export { EMBED_SCRIPT, publicAddress } from './portal.ts';
 export { checkContract } from './contract-check.ts';
 export { checkDraft, DraftRefused, FORM_KEY, KeyTaken, RETENTION, store } from './stored.ts';
-export type { Published, ResponseFilter, Store, StoredForm, StoredResponse, StoredSummary } from './stored.ts';
+export type { Consent, Published, ResponseFilter, Store, StoredForm, StoredResponse, StoredSummary } from './stored.ts';
 export { cell, responsesCsv } from './csv.ts';
 export { brandCss, contrast, FIELDKIT_BRAND, FONTS, forDark, readBrand, textOn, BrandError } from './brand.ts';
 export type { Appearance, Brand, Font } from './brand.ts';
