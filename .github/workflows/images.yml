@@ -1,0 +1,162 @@
+name: Images
+
+# Fieldkit's published image (DNK-93): ghcr.io/youmssi/fieldkit, fieldkit-server with the page.
+#
+# - Every push to develop publishes `edge` and `sha-<commit>`, for staging and demos.
+# - A release (run by hand with its version, from the tag `vX.Y.Z`) publishes `X.Y.Z`, `X.Y`
+#   and `latest`.
+#
+# Every image carries an SBOM and a provenance attestation, is scanned before it reaches the
+# registry, and is signed with cosign using the key pair whose public key is `cosign.pub` at the
+# root of this repository. Signatures are not uploaded to the public transparency log, so a bank
+# verifies them without network access:
+#
+#   cosign verify --key cosign.pub --insecure-ignore-tlog ghcr.io/youmssi/fieldkit:X.Y.Z
+#
+# Signing needs the COSIGN_PRIVATE_KEY and COSIGN_PASSWORD secrets. A release refuses to
+# publish without them; an `edge` image is published unsigned, with a warning.
+
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Publish this release from its tag (e.g. 1.0.0).
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: images-${{ inputs.version || github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/youmssi/fieldkit
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.version != '' && format('v{0}', inputs.version) || github.sha }}
+          persist-credentials: false
+
+      - name: Signing key
+        id: key
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          RELEASE: ${{ inputs.version != '' }}
+        run: |
+          if [ -n "$COSIGN_PRIVATE_KEY" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          elif [ "$RELEASE" = "true" ]; then
+            echo "::error::COSIGN_PRIVATE_KEY is not set: a release is never published unsigned."
+            exit 1
+          else
+            echo "::warning::COSIGN_PRIVATE_KEY is not set: this edge image is published unsigned."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=edge,enable=${{ inputs.version == '' }}
+            type=sha,prefix=sha-,format=long,enable=${{ inputs.version == '' }}
+            type=semver,pattern={{version}},value=${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=raw,value=latest,enable=${{ inputs.version != '' }}
+          labels: |
+            org.opencontainers.image.title=Fieldkit
+            org.opencontainers.image.vendor=Donka
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        with:
+          context: .
+          build-args: SERVICE_VERSION=${{ inputs.version || github.sha }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=oci,dest=${{ runner.temp }}/fieldkit-image,tar=false
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.76.1
+          input: ${{ runner.temp }}/fieldkit-image
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Publish the scanned index with its attestations
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y skopeo
+          authfile="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+          while IFS= read -r tag; do
+            source_tag="${tag##*:}"
+            skopeo copy --all --preserve-digests --authfile "$authfile" \
+              "oci:$RUNNER_TEMP/fieldkit-image:$source_tag" "docker://$tag"
+          done <<< "$TAGS"
+          found=$(skopeo inspect --raw --authfile "$authfile" "docker://$IMAGE@$DIGEST" | sha256sum | cut -d' ' -f1)
+          test "sha256:$found" = "$DIGEST"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: steps.key.outputs.present == 'true'
+
+      - name: Sign
+        if: steps.key.outputs.present == 'true'
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          # cosign 3 signs through a TUF signing config by default, which refuses a key-only
+          # signature kept out of the transparency log: turn it off to sign with the key alone.
+          cosign sign --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false \
+            --recursive "$IMAGE@$DIGEST"
+
+      - name: Verify with the published public key
+        if: steps.key.outputs.present == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          test -f cosign.pub || { echo "::error::cosign.pub is missing from the repository"; exit 1; }
+          cosign verify --key cosign.pub --insecure-ignore-tlog "$IMAGE@$DIGEST" > /dev/null
+
+      - name: Summary
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          SIGNED: ${{ steps.key.outputs.present }}
+        run: |
+          {
+            echo "### $IMAGE@$DIGEST"
+            echo
+            echo "Signed: $SIGNED"
+            echo
+            echo '```'
+            echo "$TAGS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
