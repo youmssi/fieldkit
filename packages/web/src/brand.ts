@@ -19,9 +19,14 @@ export const FIELDKIT: BrandSummary = {
   consent: null,
 };
 
-export async function brand(): Promise<BrandSummary> {
+/** The query naming the form whose workspace's brand to use; empty for the portal's own. */
+function formQuery(form: string | null): string {
+  return form === null ? '' : `?form=${encodeURIComponent(form)}`;
+}
+
+export async function brand(form: string | null = null): Promise<BrandSummary> {
   try {
-    const response = await fetch('/api/brand');
+    const response = await fetch(`/api/brand${formQuery(form)}`);
     return response.ok ? { ...FIELDKIT, ...((await response.json()) as Partial<BrandSummary>) } : FIELDKIT;
   } catch {
     return FIELDKIT;
@@ -42,4 +47,13 @@ export function applyAppearance(appearance: BrandSummary['appearance']): () => v
   return () => {
     query.removeEventListener('change', follow);
   };
+}
+
+/** Points the page's theme stylesheet at the brand of a form's workspace, or the portal's own. */
+export function pointBrandCss(form: string | null): void {
+  const link = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"][href^="/brand.css"]');
+  const href = `/brand.css${formQuery(form)}`;
+  if (link !== null && link.getAttribute('href') !== href) {
+    link.setAttribute('href', href);
+  }
 }

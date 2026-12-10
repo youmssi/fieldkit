@@ -24,7 +24,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 
 import type { Accounts } from './accounts.ts';
-import { brandCss } from './brand.ts';
+import { BrandError, brandCss, PREVIEW, readBrand, readLogo, type Brand } from './brand.ts';
 import type { Config, FormSetting } from './config.ts';
 import { clientAddress, limiter, referenceCode } from './limits.ts';
 import { checkContract } from './contract-check.ts';
@@ -421,6 +421,87 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
     }
   });
 
+  // The workspace's own brand (DNK-100): its members see it and preview a change; only its
+  // owners save it. Its forms then carry it; the rest of the portal keeps the installation's.
+  const brandBody = bodyLimit({
+    maxSize: 1024 * 1024,
+    onError: (context) => context.json({ error: 'too_large' }, 413),
+  });
+
+  /** A brand as sent by the owner's page, read as the server would keep it. */
+  function brandFrom(body: Json | null): { brand: Brand } | { reason: string } {
+    try {
+      return { brand: readBrand(body?.brand) };
+    } catch (error) {
+      if (error instanceof BrandError) {
+        return { reason: error.message };
+      }
+      throw error;
+    }
+  }
+
+  server.get('/api/workspaces/:workspace/brand', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const kept = await member.store.brand(member.workspace);
+    return context.json({
+      brand: kept === null ? null : readBrand(kept.brand),
+      logo: kept?.logo ? `data:${kept.logo.type};base64,${Buffer.from(kept.logo.body).toString('base64')}` : null,
+      owner: await member.store.isOwner(member.workspace, member.user),
+    });
+  });
+
+  server.post('/api/workspaces/:workspace/brand/preview', editorBody, async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const read = brandFrom(await bodyOf(context));
+    return 'reason' in read
+      ? context.json({ error: 'brand_refused', reason: read.reason }, 422)
+      : context.json({ css: brandCss(read.brand, PREVIEW) });
+  });
+
+  server.put('/api/workspaces/:workspace/brand', brandBody, async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    if (!(await member.store.isOwner(member.workspace, member.user))) {
+      return context.json({ error: 'forbidden' }, 403);
+    }
+    const body = await bodyOf(context);
+    const read = brandFrom(body);
+    if ('reason' in read) {
+      return context.json({ error: 'brand_refused', reason: read.reason }, 422);
+    }
+    let logo: { body: Uint8Array; type: string } | null | undefined;
+    try {
+      logo = body?.logo === undefined ? undefined : body.logo === null ? null : readLogo(body.logo);
+    } catch (error) {
+      if (error instanceof BrandError) {
+        return context.json({ error: 'brand_refused', reason: error.message }, 422);
+      }
+      throw error;
+    }
+    await member.store.saveBrand(member.workspace, member.user, { ...read.brand }, logo);
+    return context.json({ brand: read.brand });
+  });
+
+  server.delete('/api/workspaces/:workspace/brand', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    if (!(await member.store.isOwner(member.workspace, member.user))) {
+      return context.json({ error: 'forbidden' }, 403);
+    }
+    await member.store.removeBrand(member.workspace, member.user);
+    return context.body(null, 204);
+  });
+
   // A form's responses (DNK-98): read, opened one by one, deleted, exported; each is audited.
   const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -562,29 +643,45 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
   });
 
   // The organisation's brand: its name, logo and appearance for the page, and the theme
-  // variables it replaces. Read on every page load, so a short cache keeps a change quick.
-  server.get('/api/brand', (context) =>
-    context.json({
-      name: config.brand.name,
-      logo: config.logo === null ? null : '/brand/logo',
-      appearance: config.brand.appearance,
+  // variables it replaces. A form built in a workspace that set its own brand (`?form=<key>`)
+  // carries that one. Read on every page load, so a short cache keeps a change quick.
+  const css = brandCss(config.brand);
+  const installation = { brand: config.brand, logo: config.logo, css };
+
+  async function brandFor(form: string | undefined): Promise<typeof installation & { query: string }> {
+    const kept = form === undefined || stored === null ? null : await stored.brandOfForm(form);
+    if (kept === null || form === undefined) {
+      return { ...installation, query: '' };
+    }
+    const brand = readBrand(kept.brand);
+    return { brand, logo: kept.logo, css: brandCss(brand), query: `?form=${encodeURIComponent(form)}` };
+  }
+
+  server.get('/api/brand', async (context) => {
+    const { brand, logo, query } = await brandFor(context.req.query('form'));
+    context.header('Cache-Control', 'public, max-age=60');
+    return context.json({
+      name: brand.name,
+      logo: logo === null ? null : `/brand/logo${query}`,
+      appearance: brand.appearance,
       headline: config.portal.headline,
       consent: config.portal.consent,
-    }),
-  );
-  const css = brandCss(config.brand);
-  server.get('/brand.css', (context) => {
-    context.header('Cache-Control', 'public, max-age=300');
-    return context.body(css, 200, { 'Content-Type': 'text/css; charset=utf-8' });
+    });
   });
-  server.get('/brand/logo', (context) => {
-    if (config.logo === null) {
+  server.get('/brand.css', async (context) => {
+    const { css: theme } = await brandFor(context.req.query('form'));
+    context.header('Cache-Control', 'public, max-age=60');
+    return context.body(theme, 200, { 'Content-Type': 'text/css; charset=utf-8' });
+  });
+  server.get('/brand/logo', async (context) => {
+    const { logo } = await brandFor(context.req.query('form'));
+    if (logo === null) {
       return context.json({ error: 'not_found' }, 404);
     }
-    context.header('Cache-Control', 'public, max-age=300');
+    context.header('Cache-Control', 'public, max-age=60');
     // An SVG logo opened on its own must not run anything on this origin.
     context.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-    return context.body(new Uint8Array(config.logo.body), 200, { 'Content-Type': config.logo.type });
+    return context.body(new Uint8Array(logo.body), 200, { 'Content-Type': logo.type });
   });
 
   // A Donka release's self-service form leaves out identifying fields (ADR-009); a form from a
