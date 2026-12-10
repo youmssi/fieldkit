@@ -23,6 +23,7 @@ import {
   type Question,
   type QuestionKind,
   type Texts,
+  type Unsupported,
 } from '@donka/fieldkit-core';
 import { ContractForm } from '@donka/fieldkit-react';
 import { Alert, AlertDescription } from '@donka/fieldkit-ui/components/alert';
@@ -84,6 +85,16 @@ const WORDS = {
     forms: 'Forms',
     noForms: 'No form yet. Create one, add questions and publish it.',
     newForm: 'New form',
+    importForm: 'Import an XLSForm',
+    importing: 'Importing…',
+    importRefused: 'This file could not be read as an XLSForm (.xlsx with a survey sheet, 2 MB at most).',
+    importedPartly: (count: number) =>
+      count === 1
+        ? 'The form was imported as a draft. One thing could not be carried over:'
+        : `The form was imported as a draft. ${String(count)} things could not be carried over:`,
+    openImported: 'Open the draft',
+    sheetRow: (sheet: string, row: number) => (row === 0 ? sheet : `${sheet}, row ${String(row)}`),
+    exportXlsForm: 'Export as XLSForm',
     untitled: { en: 'Untitled form', fr: 'Formulaire sans titre' },
     form: 'Form',
     address: 'Address',
@@ -140,6 +151,7 @@ const WORDS = {
     onPage: 'Page',
     minimum: 'Smallest',
     maximum: 'Largest',
+    integer: 'Whole numbers only',
     minLength: 'Fewest characters',
     maxLength: 'Most characters',
     choices: 'Choices',
@@ -199,6 +211,16 @@ const WORDS = {
     forms: 'Formulaires',
     noForms: 'Aucun formulaire. Créez-en un, ajoutez des questions et publiez-le.',
     newForm: 'Nouveau formulaire',
+    importForm: 'Importer un XLSForm',
+    importing: 'Import en cours…',
+    importRefused: 'Ce fichier n’a pas pu être lu comme un XLSForm (.xlsx avec une feuille survey, 2 Mo au plus).',
+    importedPartly: (count: number) =>
+      count === 1
+        ? 'Le formulaire a été importé en brouillon. Un élément n’a pas pu être repris :'
+        : `Le formulaire a été importé en brouillon. ${String(count)} éléments n’ont pas pu être repris :`,
+    openImported: 'Ouvrir le brouillon',
+    sheetRow: (sheet: string, row: number) => (row === 0 ? sheet : `${sheet}, ligne ${String(row)}`),
+    exportXlsForm: 'Exporter en XLSForm',
     untitled: { en: 'Untitled form', fr: 'Formulaire sans titre' },
     form: 'Formulaire',
     address: 'Adresse',
@@ -256,6 +278,7 @@ const WORDS = {
     onPage: 'Page',
     minimum: 'Plus petite valeur',
     maximum: 'Plus grande valeur',
+    integer: 'Nombres entiers uniquement',
     minLength: 'Caractères au minimum',
     maxLength: 'Caractères au maximum',
     choices: 'Choix',
@@ -383,6 +406,45 @@ export function FormsList({ workspace, locale }: { workspace: string; locale: Lo
     });
   }, [workspace]);
 
+  const upload = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
+  const [imported, setImported] = useState<{ id: string; unsupported: Unsupported[] } | null>(null);
+  const [importRefused, setImportRefused] = useState(false);
+
+  async function importFile(file: File) {
+    setImporting(true);
+    setImportRefused(false);
+    setImported(null);
+    try {
+      const response = await fetch(`${formsPath(workspace)}/import`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      const value = (await response.json().catch(() => null)) as {
+        form?: Stored;
+        unsupported?: Unsupported[];
+      } | null;
+      if (!response.ok || value?.form === undefined) {
+        setImportRefused(true);
+        return;
+      }
+      const unsupported = value.unsupported ?? [];
+      if (unsupported.length === 0) {
+        window.location.assign(editorPath(workspace, value.form.id));
+        return;
+      }
+      setImported({ id: value.form.id, unsupported });
+      const reply = await call<{ forms: Summary[] }>(formsPath(workspace));
+      setForms(reply.data?.forms ?? forms);
+    } catch {
+      setImportRefused(true);
+    } finally {
+      setImporting(false);
+    }
+  }
+
   async function create() {
     const key = `form-${Math.random().toString(36).slice(2, 8)}`;
     const reply = await call<Stored>(formsPath(workspace), 'POST', {
@@ -400,11 +462,55 @@ export function FormsList({ workspace, locale }: { workspace: string; locale: Lo
     <div className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">{words.forms}</h2>
-        <Button type="button" onClick={() => void create()}>
-          {words.newForm}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={upload}
+            type="file"
+            accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            className="sr-only"
+            tabIndex={-1}
+            aria-label={words.importForm}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (file !== undefined) {
+                void importFile(file);
+              }
+            }}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            disabled={importing}
+            onClick={() => {
+              upload.current?.click();
+            }}
+          >
+            {importing ? words.importing : words.importForm}
+          </Button>
+          <Button type="button" onClick={() => void create()}>
+            {words.newForm}
+          </Button>
+        </div>
       </div>
       {failed ? <Notice tone="alert">{words.failed}</Notice> : null}
+      {importRefused ? <Notice tone="alert">{words.importRefused}</Notice> : null}
+      {imported === null ? null : (
+        <Notice>
+          <span>{words.importedPartly(imported.unsupported.length)}</span>
+          <ul className="my-2 list-disc pl-5">
+            {imported.unsupported.map((entry, index) => (
+              <li key={index}>
+                <span className="font-medium">{entry.name}</span> ({words.sheetRow(entry.sheet, entry.row)}):{' '}
+                {entry.what}
+              </li>
+            ))}
+          </ul>
+          <a className="underline" href={editorPath(workspace, imported.id)}>
+            {words.openImported}
+          </a>
+        </Notice>
+      )}
       {forms === null ? <p className="text-muted-foreground">{words.loading}</p> : null}
       {forms?.length === 0 ? <p className="text-muted-foreground">{words.noForms}</p> : null}
       {forms !== null && forms.length > 0 ? (
@@ -634,6 +740,9 @@ export function FormEditor({ workspace, id, locale }: { workspace: string; id: s
           </a>
           <a className="text-sm underline" href={`${editorPath(workspace, id)}/responses`}>
             {words.responsesLink(stored.responses)}
+          </a>
+          <a className="text-sm underline" href={`${path}/xlsform`} download>
+            {words.exportXlsForm}
           </a>
         </div>
         <p
@@ -1276,6 +1385,7 @@ function bounded(
     help: question.help,
     required: question.required,
     choices: question.choices,
+    ...(question.integer === true ? { integer: true } : {}),
     ...(minimum === undefined ? {} : { minimum }),
     ...(maximum === undefined ? {} : { maximum }),
     ...(minLength === undefined ? {} : { minLength }),
@@ -1318,6 +1428,7 @@ function QuestionPanel({
       help: question.help,
       required: question.required,
       choices: kind === 'single' || kind === 'multiple' ? choices : [],
+      ...(kind === 'number' && question.integer === true ? { integer: true } : {}),
     });
   }
 
@@ -1379,6 +1490,22 @@ function QuestionPanel({
         />
         <Label htmlFor={`${id}-required`}>{words.required}</Label>
       </div>
+      {question.kind === 'number' ? (
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id={`${id}-integer`}
+            checked={question.integer === true}
+            onCheckedChange={(checked) => {
+              const next: Question = { ...question, integer: true };
+              if (checked !== true) {
+                delete next.integer;
+              }
+              onChange(next);
+            }}
+          />
+          <Label htmlFor={`${id}-integer`}>{words.integer}</Label>
+        </div>
+      ) : null}
       {question.kind === 'number' ? (
         <div className="grid gap-3 sm:grid-cols-2">
           <NumberField

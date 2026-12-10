@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import pg from 'pg';
 
-import { contractOf, newDraft, newQuestion } from '@donka/fieldkit-core';
+import { contractOf, draftOf, newDraft, newQuestion } from '@donka/fieldkit-core';
 
 import {
   accounts,
@@ -24,6 +24,7 @@ import {
   type Mail,
   type Store,
 } from '../src/index.ts';
+import { readXlsForm, writeXlsForm } from '../src/xlsx.ts';
 
 const DATABASE = process.env.FIELDKIT_TEST_DATABASE_URL;
 const ORIGIN = 'http://forms.test';
@@ -644,5 +645,79 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
       'form.responses.list',
     ]);
     assert.ok(audit.rows.every((row) => row.actor !== null));
+  });
+
+  it('imports an XLSForm as a draft, listing what it leaves, and exports forms as XLSForm (DNK-72)', async () => {
+    const owner = new Browser(server, '203.0.113.70');
+    await owner.call('/api/auth/sign-in/email', { email: 'amina@bank.example', password: 'a brand new long password' });
+    const workspace = String(
+      (await owner.call('/api/auth/organization/create', { name: 'Surveys', slug: 'surveys-1' })).json.id,
+    );
+    const forms_ = `/api/workspaces/${workspace}/forms`;
+    const cookie = [...owner.cookies].map(([name, value]) => `${name}=${value}`).join('; ');
+    const upload = (body: Uint8Array<ArrayBuffer>) =>
+      server.request(`${ORIGIN}${forms_}/import`, { method: 'POST', headers: { cookie }, body });
+
+    const workbook = await writeXlsForm(
+      {
+        settings: [{ form_title: 'Household survey', form_id: 'Household_2026' }],
+        choices: [
+          { list_name: 'crops', name: 'maize', 'label::English (en)': 'Maize', 'label::French (fr)': 'Maïs' },
+          { list_name: 'crops', name: 'rice', 'label::English (en)': 'Rice', 'label::French (fr)': 'Riz' },
+        ],
+        survey: [
+          { type: 'begin_group', name: 'home', label: 'Home' },
+          { type: 'integer', name: 'people', label: 'People', required: 'yes', constraint: '. >= 1' },
+          { type: 'select_multiple crops', name: 'crops', label: 'Crops' },
+          { type: 'geopoint', name: 'where', label: 'Where' },
+          { type: 'end_group', name: '' },
+        ],
+      },
+      [],
+    );
+    assert.equal((await new Browser(server).call(`${forms_}/import`, {})).status, 401);
+    const imported = await upload(workbook);
+    assert.equal(imported.status, 201);
+    const body = (await imported.json()) as {
+      form: { id: string; key: string; contract: unknown };
+      unsupported: { row: number; name: string }[];
+    };
+    assert.equal(body.form.key, 'household-2026');
+    assert.deepEqual(
+      body.unsupported.map((entry) => [entry.row, entry.name]),
+      [[5, 'where']],
+    );
+    const draft = draftOf(body.form.contract);
+    assert.deepEqual(
+      draft?.pages.flatMap((page) => page.questions.map((question) => [question.key, question.kind])),
+      [
+        ['people', 'number'],
+        ['crops', 'multiple'],
+      ],
+    );
+
+    // The same id again: another key is drawn.
+    const again = (await (await upload(workbook)).json()) as { form: { key: string } };
+    assert.match(again.form.key, /^form-[0-9a-f]{6}$/);
+
+    assert.equal((await upload(new TextEncoder().encode('not a workbook'))).status, 422);
+
+    // Out again, as a workbook that reads back.
+    const exported = await server.request(`${ORIGIN}${forms_}/${body.form.id}/xlsform`, { headers: { cookie } });
+    assert.equal(exported.status, 200);
+    assert.equal(exported.headers.get('content-disposition'), 'attachment; filename="household-2026.xlsx"');
+    const read = await readXlsForm(new Uint8Array(await exported.arrayBuffer()));
+    assert.deepEqual(
+      read.survey.filter((row) => row.name === 'people').map((row) => [row.type, row.required, row.constraint]),
+      [['integer', 'yes', '. >= 1']],
+    );
+    assert.equal(read.settings[0]?.form_id, 'household-2026');
+
+    // A form the server serves, not from the editor, goes out the same way.
+    const served = await server.request('/api/forms/contact/xlsform');
+    assert.equal(served.status, 200);
+    const contact = await readXlsForm(new Uint8Array(await served.arrayBuffer()));
+    assert.ok(contact.survey.some((row) => row.type === 'text' && row.name === 'email'));
+    assert.equal((await server.request('/api/forms/nothing/xlsform')).status, 404);
   });
 });

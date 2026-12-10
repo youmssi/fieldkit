@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 
 import { expect, test } from '@playwright/test';
 
+import { readXlsForm, writeXlsForm } from '../../server/src/xlsx.ts';
+
 test('a form owner builds a form, sees it on a phone, publishes it, and someone answers it', async ({ page }, info) => {
   const key = `inscription-${info.project.name}`;
 
@@ -113,4 +115,57 @@ test('a form owner builds a form, sees it on a phone, publishes it, and someone 
   await page.getByRole('button', { name: 'Supprimer cette réponse' }).click();
   await expect(page.getByText(`La réponse ${reference} a été supprimée.`)).toBeVisible();
   await expect(page.getByText('Aucune réponse ne correspond.')).toBeVisible();
+});
+
+test('a form owner imports an XLSForm, sees what was left out, and exports the form again', async ({ page }, info) => {
+  await page.goto('/account/sign-up');
+  await page.getByLabel('Votre nom').fill('Koffi Mensah');
+  await page.getByLabel('E-mail').fill(`koffi.${info.project.name}@survey.example`);
+  await page.getByLabel('Mot de passe').fill('un mot de passe assez long');
+  await page.getByRole('button', { name: 'Créer un compte' }).click();
+  await page.getByLabel('Nom de l’espace de travail').fill('Enquêtes');
+  await page.getByRole('button', { name: 'Créer l’espace de travail' }).click();
+
+  // A workbook made with KoboToolbox in mind: a location question Fieldkit has no place for.
+  const workbook = await writeXlsForm(
+    {
+      settings: [{ form_title: 'Recensement', form_id: `recensement_${info.project.name}` }],
+      choices: [
+        { list_name: 'crops', name: 'maize', 'label::English (en)': 'Maize', 'label::French (fr)': 'Maïs' },
+        { list_name: 'crops', name: 'rice', 'label::English (en)': 'Rice', 'label::French (fr)': 'Riz' },
+      ],
+      survey: [
+        { type: 'integer', name: 'people', label: 'Personnes au foyer', required: 'yes', constraint: '. >= 1' },
+        { type: 'select_multiple crops', name: 'crops', label: 'Cultures' },
+        { type: 'geopoint', name: 'where', label: 'Position' },
+      ],
+    },
+    [],
+  );
+  await page.getByLabel('Importer un XLSForm').setInputFiles({
+    name: 'recensement.xlsx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: Buffer.from(workbook),
+  });
+  await expect(page.getByText('Un élément n’a pas pu être repris')).toBeVisible();
+  await expect(page.getByRole('listitem').filter({ hasText: 'where (survey, ligne 4)' })).toBeVisible();
+  await expect(page.getByText(`/f/recensement-${info.project.name}`)).toBeVisible();
+  await page.getByRole('link', { name: 'Ouvrir le brouillon' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Recensement' })).toBeVisible();
+  await page.getByRole('button', { name: 'Modifier Personnes au foyer' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Nombres entiers uniquement' })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Obligatoire' })).toBeChecked();
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link', { name: 'Exporter en XLSForm' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe(`recensement-${info.project.name}.xlsx`);
+  const read = await readXlsForm(new Uint8Array(await readFile(await download.path())));
+  expect(read.survey.filter((row) => row.name !== '').map((row) => [row.type, row.name])).toEqual([
+    ['begin_group', 'page_1'],
+    ['integer', 'people'],
+    ['select_multiple list_crops', 'crops'],
+  ]);
 });

@@ -158,6 +158,39 @@ responses are written to `fieldkit_audit` with who did it (`form.responses.list`
 | `GET`, `DELETE /api/workspaces/{workspace}/forms/{id}/responses/{response}` | One response in full; deletes it                                                               |
 | `GET /api/workspaces/{workspace}/forms/{id}/responses.csv`                  | The CSV export, with the same filters                                                          |
 
+### XLSForm
+
+A form moves to and from [XLSForm](https://xlsform.org), the workbook KoboToolbox and ODK use
+(DNK-72). The forms list imports a `.xlsx` as a new draft; the editor, and the route for any form
+the server serves, a Donka release's included, export one.
+
+| XLSForm                                             | Fieldkit                                    |
+| --------------------------------------------------- | ------------------------------------------- |
+| `begin_group` … `end_group`                         | a page (a group inside a group joins it)    |
+| `text`, `text` with `appearance` `multiline`        | short text, long text                       |
+| `integer`, `decimal`                                | a number, whole numbers only or not         |
+| `date`                                              | a date                                      |
+| `select_one`, `select_multiple`                     | one choice, several choices                 |
+| `select_one` of exactly `yes` and `no`              | yes or no                                   |
+| `constraint` of simple bounds                       | smallest, largest, characters at least/most |
+| `label`, `hint` (`::English (en)`, `::French (fr)`) | the wording in both languages               |
+| `settings`: `form_title`, `form_id`                 | the title and, when free, the address       |
+
+Nothing is dropped silently. Every row, column or construct Fieldkit has no place for (a repeat,
+another question type, a `relevant` or `calculation`, a constraint it cannot read, another
+language) is listed after the import, with its sheet and row; a renamed answer name is listed too.
+An export lists what XLSForm has no place for (the last screen, the form's colour, personal-data
+marks) on a `fieldkit_unsupported` sheet. A Donka form's conditions go out as `relevant`.
+
+A workbook is at most 2 MB, and its files may unpack to 32 MB at most: each is unpacked with that
+cap before the workbook is read, whatever sizes the archive claims.
+
+| Route                                                | Purpose                                               |
+| ---------------------------------------------------- | ----------------------------------------------------- |
+| `POST /api/workspaces/{workspace}/forms/import`      | The `.xlsx` as the body → `201 { form, unsupported }` |
+| `GET /api/workspaces/{workspace}/forms/{id}/xlsform` | The draft as a workbook                               |
+| `GET /api/forms/{key}/xlsform`                       | A served form as a workbook                           |
+
 ### Webhooks
 
 Each submission to a form with a webhook is posted there as JSON:

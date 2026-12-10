@@ -21,6 +21,8 @@ export interface Question {
   label: Texts;
   help: Texts;
   required: boolean;
+  /** Whole numbers only (`type: integer`), for a number. */
+  integer?: boolean;
   /** Bounds of a number. */
   minimum?: number;
   maximum?: number;
@@ -152,7 +154,7 @@ function schemaOf(question: Question): Json {
       return { type: 'string', ...lengths, 'x-donka': hintsOf(question, { widget: 'long' }) };
     case 'number':
       return {
-        type: 'number',
+        type: question.integer === true ? 'integer' : 'number',
         ...(question.minimum === undefined ? {} : { minimum: question.minimum }),
         ...(question.maximum === undefined ? {} : { maximum: question.maximum }),
         'x-donka': hintsOf(question),
@@ -273,6 +275,7 @@ export function draftOf(contract: unknown): Draft | null {
       ...(field.maximum === undefined ? {} : { maximum: field.maximum }),
       ...(field.minLength === undefined ? {} : { minLength: field.minLength }),
       ...(field.maxLength === undefined ? {} : { maxLength: field.maxLength }),
+      ...(field.type === 'integer' ? { integer: true } : {}),
       choices: field.options.map((option) => ({ value: String(option.value), label: option.label })),
     });
   }
