@@ -7,6 +7,7 @@ import { Card, CardContent } from '@donka/fieldkit-ui/components/card';
 import { useEffect, useRef, useState } from 'react';
 
 import { contract, forms, submit, type Decided, type FormSummary } from './api.ts';
+import { applyAppearance, brand, FIELDKIT, type BrandSummary } from './brand.ts';
 
 const WORDS = {
   en: {
@@ -93,13 +94,22 @@ export function App() {
   const [locale, setLocale] = useState<Locale>(initialLocale);
   const [screen, setScreen] = useState<Screen>({ kind: 'loading' });
   const [notice, setNotice] = useState<string | null>(null);
+  const [identity, setIdentity] = useState<BrandSummary>(FIELDKIT);
   const honeypot = useRef<HTMLInputElement>(null);
   const words = WORDS[locale];
 
   useEffect(() => {
     document.documentElement.lang = locale;
+    document.title = text(identity.name, locale);
     write('fieldkit:locale', locale);
-  }, [locale]);
+  }, [locale, identity]);
+
+  useEffect(() => applyAppearance(identity.appearance), [identity.appearance]);
+
+  useEffect(() => {
+    // Once, when the page opens.
+    void brand().then(setIdentity);
+  }, []);
 
   async function open(summary: FormSummary) {
     setScreen({ kind: 'loading' });
@@ -140,7 +150,11 @@ export function App() {
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col gap-8 px-4 py-8 sm:py-12">
-      <div className="flex justify-end">
+      <header className="flex items-center justify-between gap-4">
+        <div className="flex min-w-0 items-center gap-3">
+          {identity.logo ? <img src={identity.logo} alt="" className="h-9 w-auto max-w-40 object-contain" /> : null}
+          <span className="truncate text-base font-semibold">{text(identity.name, locale)}</span>
+        </div>
         <Button
           type="button"
           variant="link"
@@ -151,7 +165,7 @@ export function App() {
         >
           {words.language}
         </Button>
-      </div>
+      </header>
 
       {/* Hidden from people and assistive technology; only automated clients fill it in. */}
       <div aria-hidden="true" className="absolute -left-[9999px] h-px w-px overflow-hidden">

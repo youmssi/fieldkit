@@ -15,3 +15,14 @@ if (!('ResizeObserver' in globalThis)) {
 afterEach(() => {
   cleanup();
 });
+
+// jsdom has no working matchMedia; the page follows the device's light or dark setting with it.
+Object.defineProperty(window, 'matchMedia', {
+  configurable: true,
+  value: (query: string) => ({
+    matches: false,
+    media: query,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  }),
+});

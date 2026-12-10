@@ -8,6 +8,8 @@ const server = {
     { key: 'contact', file: 'e2e/contact.json', webhook: 'http://127.0.0.1:8099/hooks' },
   ]),
   FIELDKIT_WEBHOOK_SECRET: 'whsec_demo',
+  FIELDKIT_BRAND: JSON.stringify({ name: 'Banque Démo', primary: '#00529b', font: 'inter', radius: 1 }),
+  FIELDKIT_BRAND_LOGO_FILE: 'e2e/logo.svg',
   FIELDKIT_LISTEN: '127.0.0.1:8070',
 };
 

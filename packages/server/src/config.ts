@@ -7,6 +7,8 @@
 import { readFileSync } from 'node:fs';
 
 import { ContractError, readContract } from '@donka/fieldkit-core';
+
+import { BrandError, FIELDKIT_BRAND, readBrand, type Brand } from './brand.ts';
 import { fileURLToPath } from 'node:url';
 
 /** A form drawn from a release published in Donka: its contract comes from the Runtime, which decides. */
@@ -53,6 +55,10 @@ export interface Config {
   runtimeTimeoutMs: number;
   /** The folder of the built page; `null` serves the API only. */
   webDir: string | null;
+  /** The organisation's brand; Fieldkit's own when none is set. */
+  brand: Brand;
+  /** The organisation's logo, read once at start; `null` for none. */
+  logo: { body: Uint8Array; type: string } | null;
 }
 
 export class ConfigError extends Error {
@@ -170,6 +176,50 @@ function forms(env: Env): FormSetting[] {
   });
 }
 
+function brand(env: Env): Brand {
+  const raw = env.FIELDKIT_BRAND;
+  if (!raw) {
+    return FIELDKIT_BRAND;
+  }
+  try {
+    return readBrand(JSON.parse(raw));
+  } catch (error) {
+    if (error instanceof BrandError) {
+      throw new ConfigError(`FIELDKIT_BRAND.${error.message}`);
+    }
+    throw new ConfigError('FIELDKIT_BRAND: not valid JSON');
+  }
+}
+
+const LOGO_TYPES: Record<string, string> = {
+  png: 'image/png',
+  webp: 'image/webp',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  svg: 'image/svg+xml',
+};
+
+function logo(env: Env): Config['logo'] {
+  const file = env.FIELDKIT_BRAND_LOGO_FILE;
+  if (!file) {
+    return null;
+  }
+  const type = LOGO_TYPES[file.split('.').at(-1)?.toLowerCase() ?? ''];
+  if (type === undefined) {
+    throw new ConfigError('FIELDKIT_BRAND_LOGO_FILE: a .svg, .png, .webp or .jpg file');
+  }
+  let body: Uint8Array;
+  try {
+    body = readFileSync(file);
+  } catch {
+    throw new ConfigError(`FIELDKIT_BRAND_LOGO_FILE: cannot read ${file}`);
+  }
+  if (body.byteLength > 512 * 1024) {
+    throw new ConfigError('FIELDKIT_BRAND_LOGO_FILE: at most 512 KB');
+  }
+  return { body, type };
+}
+
 function delays(env: Env): number[] {
   const raw = env.FIELDKIT_WEBHOOK_RETRY_SECONDS ?? '0,5,30,120,600';
   const values = raw.split(',').map((part) => Number(part.trim()));
@@ -218,5 +268,7 @@ export function loadConfig(env: Env): Config {
       env.FIELDKIT_WEB_DIR === 'none'
         ? null
         : (env.FIELDKIT_WEB_DIR ?? fileURLToPath(new URL('../../web/dist', import.meta.url))),
+    brand: brand(env),
+    logo: logo(env),
   };
 }

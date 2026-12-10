@@ -17,6 +17,7 @@ import {
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 
+import { brandCss } from './brand.ts';
 import type { Config, FormSetting } from './config.ts';
 import { clientAddress, limiter, referenceCode } from './limits.ts';
 import { checkContract } from './contract-check.ts';
@@ -76,6 +77,30 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
   });
 
   server.get('/api/health', (context) => context.json({ status: 'ok' }));
+
+  // The organisation's brand: its name, logo and appearance for the page, and the theme
+  // variables it replaces. Read on every page load, so a short cache keeps a change quick.
+  server.get('/api/brand', (context) =>
+    context.json({
+      name: config.brand.name,
+      logo: config.logo === null ? null : '/brand/logo',
+      appearance: config.brand.appearance,
+    }),
+  );
+  const css = brandCss(config.brand);
+  server.get('/brand.css', (context) => {
+    context.header('Cache-Control', 'public, max-age=300');
+    return context.body(css, 200, { 'Content-Type': 'text/css; charset=utf-8' });
+  });
+  server.get('/brand/logo', (context) => {
+    if (config.logo === null) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    context.header('Cache-Control', 'public, max-age=300');
+    // An SVG logo opened on its own must not run anything on this origin.
+    context.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    return context.body(new Uint8Array(config.logo.body), 200, { 'Content-Type': config.logo.type });
+  });
 
   // A Donka release's self-service form leaves out identifying fields (ADR-009); a form from a
   // file asks everything its contract describes.

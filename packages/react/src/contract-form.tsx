@@ -278,7 +278,12 @@ function ChoiceQuestion({ field, locale, value, error, onChange, choices }: Choi
         }}
       >
         {choices.map((choice, index) => (
-          <FieldLabel key={String(choice.value)} htmlFor={`${id}-${String(index)}`}>
+          <FieldLabel
+            key={String(choice.value)}
+            htmlFor={`${id}-${String(index)}`}
+            // Radix marks a chosen item with data-state, not the data-checked the style reads.
+            className="has-data-[state=checked]:border-primary has-data-[state=checked]:bg-primary/5 dark:has-data-[state=checked]:bg-primary/15"
+          >
             <Field orientation="horizontal" className="min-h-12 px-4 py-3">
               <RadioGroupItem
                 value={String(index)}

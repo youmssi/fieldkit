@@ -14,9 +14,12 @@
   "dependencies": {
     "@donka/fieldkit-core": "workspace:*",
     "@donka/fieldkit-react": "workspace:*",
+    "@donka/fieldkit-ui": "workspace:*",
+    "@fontsource-variable/inter": "^5.3.1",
+    "@fontsource-variable/source-serif-4": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
     "react": "19.2.8",
-    "react-dom": "19.2.8",
-    "@donka/fieldkit-ui": "workspace:*"
+    "react-dom": "19.2.8"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",

@@ -62,3 +62,31 @@ test('a respondent sends a form described by a file, and its webhook receives th
       body: { form: 'contact', outcome: null, answers: { name: 'Awa', email, topic: 'question' } },
     });
 });
+
+test("the page carries the organisation's brand: name, logo, colour and font", async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByText('Banque Démo', { exact: true })).toBeVisible();
+  await expect(page).toHaveTitle('Banque Démo');
+  const logo = page.locator('header img');
+  await expect(logo).toHaveAttribute('src', '/brand/logo');
+  expect(await logo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+
+  const theme = await page.evaluate(() => {
+    const style = getComputedStyle(document.documentElement);
+    return {
+      dark: document.documentElement.classList.contains('dark'),
+      primary: style.getPropertyValue('--primary').trim(),
+      font: style.getPropertyValue('--font-sans'),
+      radius: style.getPropertyValue('--radius').trim(),
+    };
+  });
+  // Dark mode lightens the bank's blue just enough to stand out on a dark page.
+  if (theme.dark) {
+    expect(theme.primary).toMatch(/^#[0-9a-f]{6}$/);
+    expect(theme.primary).not.toBe('#00529b');
+  } else {
+    expect(theme.primary).toBe('#00529b');
+  }
+  expect(theme.font).toContain('Inter Variable');
+  expect(theme.radius).toBe('1rem');
+});
