@@ -18,6 +18,8 @@ import { bodyLimit } from 'hono/body-limit';
 
 import type { Config, Product } from './config.ts';
 import { clientAddress, limiter, referenceCode } from './limits.ts';
+import { checkContract } from './contract-check.ts';
+import { servePage } from './page.ts';
 import { RuntimeRefused, RuntimeUnavailable, type Runtime } from './runtime.ts';
 
 export interface Log {
@@ -61,7 +63,9 @@ export function app({ config, runtime, log, remote }: Dependencies) {
 
   server.use(async (context, next) => {
     await next();
-    context.header('Cache-Control', 'no-store');
+    if (!context.res.headers.has('Cache-Control')) {
+      context.header('Cache-Control', 'no-store');
+    }
     context.header('X-Content-Type-Options', 'nosniff');
     context.header('Referrer-Policy', 'no-referrer');
   });
@@ -147,6 +151,9 @@ export function app({ config, runtime, log, remote }: Dependencies) {
         return context.json({ error: 'invalid' }, 400);
       }
       const problems = check(loaded.form, answers);
+      if (problems.length === 0) {
+        problems.push(...checkContract(loaded.contract, answers));
+      }
       if (problems.length > 0) {
         return context.json({ error: 'invalid_answers', problems }, 422);
       }
@@ -175,6 +182,10 @@ export function app({ config, runtime, log, remote }: Dependencies) {
       }
     },
   );
+
+  if (config.webDir !== null) {
+    servePage(server, config.webDir);
+  }
 
   server.onError((error, context) => {
     log.warn('unexpected error', { error: String(error) });

@@ -9,10 +9,18 @@ export default defineConfig(
   {
     languageOptions: {
       parserOptions: {
-        projectService: { allowDefaultProject: ['eslint.config.mjs'], defaultProject: 'tsconfig.base.json' },
+        projectService: {
+          allowDefaultProject: ['eslint.config.mjs', 'packages/web/e2e/fake-runtime.mjs'],
+          defaultProject: 'tsconfig.base.json',
+        },
         tsconfigRootDir: import.meta.dirname,
       },
     },
+  },
+  {
+    // Plain JavaScript test helpers are not type-checked.
+    files: ['**/*.mjs'],
+    extends: [tseslint.configs.disableTypeChecked],
   },
   {
     rules: {

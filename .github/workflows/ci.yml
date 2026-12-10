@@ -45,5 +45,14 @@ jobs:
       - name: Test
         run: pnpm test
 
+      - name: Build the page
+        run: pnpm build
+
+      - name: Install the browser
+        run: pnpm --filter @donka/fieldkit-web exec playwright install --with-deps chromium
+
+      - name: Browser journey
+        run: pnpm --filter @donka/fieldkit-web test:e2e
+
       - name: Dependency security
         run: pnpm audit:security

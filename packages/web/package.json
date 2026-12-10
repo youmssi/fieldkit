@@ -1,0 +1,34 @@
+{
+  "name": "@donka/fieldkit-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The page fieldkit-server serves: choose a product, answer its form, read the result",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "vitest run",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@donka/fieldkit-core": "workspace:*",
+    "@donka/fieldkit-react": "workspace:*",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@tailwindcss/vite": "^4.3.4",
+    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.7",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "jsdom": "^30.1.3",
+    "tailwindcss": "^4.3.4",
+    "vite": "^8.0.0",
+    "vitest": "^5.0.2"
+  }
+}

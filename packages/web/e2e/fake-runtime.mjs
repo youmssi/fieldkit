@@ -1,0 +1,112 @@
+// A stand-in for the Donka Runtime in the browser journey: the rules document and evaluate routes,
+// behind the same token header. Its decision returns a reason that must never reach the page.
+import { createServer } from 'node:http';
+const contract = {
+  type: 'object',
+  required: ['sector', 'salary', 'domiciled', 'loan'],
+  'x-donka': {
+    form: {
+      title: { en: 'Salary loan', fr: 'Prêt aux salariés' },
+      steps: [
+        { title: { en: 'Your job', fr: 'Votre emploi' }, fields: ['sector', 'salary', 'domiciled'] },
+        { title: { en: 'Your loan', fr: 'Votre prêt' }, fields: ['loan.amount', 'loan.months'] },
+      ],
+      result: {
+        field: 'outcome',
+        values: {
+          approve: {
+            outcome: 'favourable',
+            text: {
+              en: 'Your request looks eligible. Indicative, it does not commit the bank.',
+              fr: 'Votre demande semble éligible. Résultat indicatif, il n’engage pas la banque.',
+            },
+            documents: [
+              { en: 'Last three payslips', fr: 'Trois derniers bulletins de paie' },
+              { en: 'Irrevocable salary transfer certificate', fr: 'Attestation de virement irrévocable du salaire' },
+              { en: 'Valid identity document', fr: 'Pièce d’identité valide' },
+            ],
+          },
+          decline: { outcome: 'unfavourable' },
+        },
+      },
+    },
+  },
+  properties: {
+    sector: {
+      type: 'string',
+      enum: ['public', 'private'],
+      'x-donka': {
+        label: { en: 'Employer', fr: 'Employeur' },
+        options: {
+          public: { en: 'Public sector', fr: 'Secteur public' },
+          private: { en: 'Private sector', fr: 'Secteur privé' },
+        },
+      },
+    },
+    salary: {
+      type: 'number',
+      minimum: 0,
+      'x-donka': { label: { en: 'Net monthly salary (GNF)', fr: 'Salaire net mensuel (GNF)' } },
+    },
+    domiciled: {
+      type: 'boolean',
+      'x-donka': {
+        label: {
+          en: 'Salary paid into this bank for 3 months or more',
+          fr: 'Salaire domicilié dans la banque depuis 3 mois ou plus',
+        },
+      },
+    },
+    loan: {
+      type: 'object',
+      required: ['amount', 'months'],
+      properties: {
+        amount: {
+          type: 'number',
+          minimum: 1,
+          maximum: 500000000,
+          'x-donka': { label: { en: 'Amount (GNF)', fr: 'Montant (GNF)' } },
+        },
+        months: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 36,
+          'x-donka': { label: { en: 'Term (months)', fr: 'Durée (mois)' } },
+        },
+      },
+    },
+  },
+};
+createServer((req, res) => {
+  if (req.headers['x-access-token'] !== 'dnk_rt_demo') {
+    res.writeHead(401).end();
+    return;
+  }
+  if (req.url === '/api/rules/credit') {
+    res.writeHead(200, { 'content-type': 'application/json' }).end(
+      JSON.stringify({
+        paths: {
+          '/evaluate/pret-salarie.json': {
+            post: {
+              'x-gorules': { hasInputSchema: true },
+              requestBody: { content: { 'application/json': { schema: { properties: { context: contract } } } } },
+            },
+          },
+        },
+      }),
+    );
+    return;
+  }
+  let body = '';
+  req.on('data', (c) => (body += c));
+  req.on('end', () => {
+    const ctx = JSON.parse(body).context;
+    const ok = ctx.domiciled && ctx.loan.months <= (ctx.sector === 'public' ? 36 : 24);
+    res.writeHead(200, { 'content-type': 'application/json', 'x-decision-id': 'd-1' }).end(
+      JSON.stringify({
+        details: { releaseId: 'r1' },
+        result: { outcome: ok ? 'approve' : 'decline', reason: 'secret' },
+      }),
+    );
+  });
+}).listen(Number(process.env.PORT ?? 8099), '127.0.0.1');

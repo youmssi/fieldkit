@@ -14,7 +14,8 @@
     "lint": "eslint .",
     "typecheck": "pnpm --recursive exec tsc --noEmit -p .",
     "test": "pnpm --recursive test",
-    "audit:security": "pnpm audit --audit-level high"
+    "audit:security": "pnpm audit --audit-level high",
+    "build": "pnpm --filter @donka/fieldkit-web build"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

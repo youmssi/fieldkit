@@ -55,4 +55,30 @@ describe('check', () => {
       { path: 'loan.amount', keyword: 'minimum' },
     ]);
   });
+
+  it('checks dates, emails and lengths without generating code', () => {
+    const dated = readContract({
+      type: 'object',
+      properties: {
+        born: { type: 'string', format: 'date' },
+        mail: { type: 'string', format: 'email' },
+        name: { type: 'string', minLength: 2, maxLength: 4 },
+      },
+    });
+    assert.deepEqual(check(dated, { born: '2026-02-30', mail: 'nobody', name: 'a' }), [
+      { path: 'born', keyword: 'format' },
+      { path: 'mail', keyword: 'format' },
+      { path: 'name', keyword: 'minLength' },
+    ]);
+    assert.deepEqual(check(dated, { born: '2024-02-29', mail: 'a@b.gn', name: 'Awa' }), []);
+    const original = globalThis.Function;
+    globalThis.Function = (() => {
+      throw new Error('code generation is refused, as under a strict content security policy');
+    }) as unknown as FunctionConstructor;
+    try {
+      assert.deepEqual(check(form, complete), []);
+    } finally {
+      globalThis.Function = original;
+    }
+  });
 });

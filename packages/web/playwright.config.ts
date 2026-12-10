@@ -1,0 +1,30 @@
+import { defineConfig, devices } from '@playwright/test';
+
+const server = {
+  FIELDKIT_RUNTIME_URL: 'http://127.0.0.1:8099',
+  FIELDKIT_RUNTIME_TOKEN: 'dnk_rt_demo',
+  FIELDKIT_PRODUCTS: '[{"key":"pret-salarie","project":"credit","decision":"pret-salarie.json"}]',
+  FIELDKIT_LISTEN: '127.0.0.1:8070',
+};
+
+export default defineConfig({
+  testDir: 'e2e',
+  retries: 0,
+  use: { baseURL: 'http://127.0.0.1:8070', locale: 'fr-FR' },
+  projects: [
+    {
+      name: 'mobile-light',
+      use: { ...devices['Desktop Chrome'], viewport: { width: 390, height: 844 }, colorScheme: 'light' },
+    },
+    { name: 'desktop-dark', use: { ...devices['Desktop Chrome'], colorScheme: 'dark' } },
+  ],
+  webServer: [
+    { command: 'node e2e/fake-runtime.mjs', port: 8099, reuseExistingServer: false },
+    {
+      command: 'node ../server/src/main.ts',
+      url: 'http://127.0.0.1:8070/api/health',
+      env: server,
+      reuseExistingServer: false,
+    },
+  ],
+});

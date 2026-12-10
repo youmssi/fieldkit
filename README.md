@@ -14,17 +14,18 @@ the work is story DNK-93.
 
 ## Packages
 
-| Package                  | What it does                                                                          |
-| ------------------------ | ------------------------------------------------------------------------------------- |
-| `@donka/fieldkit-core`   | Reads a contract into fields and steps, and checks answers against it                 |
-| `@donka/fieldkit-react`  | The step-by-step form an applicant or an agent fills, in English or French            |
-| `@donka/fieldkit-server` | The only part that talks to Donka: serves contracts, checks answers, asks the Runtime |
+| Package                  | What it does                                                                                       |
+| ------------------------ | -------------------------------------------------------------------------------------------------- |
+| `@donka/fieldkit-core`   | Reads a contract into fields and steps, and checks answers against it                              |
+| `@donka/fieldkit-react`  | The step-by-step form an applicant or an agent fills, in English or French                         |
+| `@donka/fieldkit-server` | The only part that talks to Donka: serves the page and contracts, checks answers, asks the Runtime |
+| `@donka/fieldkit-web`    | The page an applicant opens: the product, its form step by step, the result with a reference       |
 
 ## fieldkit-server
 
 `fieldkit-server` reads each product's input contract from the Runtime's rules document
 (`GET /api/rules/{project}`), so the form always matches the release the Runtime serves. It
-checks a submission against the contract, asks the Runtime with its own token, and returns only
+checks a submission against the whole contract with a draft-07 validator (the browser checks the fields it draws without generating code, so the page keeps a strict content security policy), asks the Runtime with its own token, and returns only
 the result wording the release publishes (`x-donka.form.result`) with a reference code: nothing
 else the decision returns reaches the applicant.
 
