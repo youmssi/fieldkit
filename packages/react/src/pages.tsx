@@ -13,6 +13,7 @@ import {
 import { Input } from '@donka/fieldkit-ui/components/input';
 import { Progress } from '@donka/fieldkit-ui/components/progress';
 import { RadioGroup, RadioGroupItem } from '@donka/fieldkit-ui/components/radio-group';
+import { useSelector } from '@tanstack/react-form';
 import { useEffect, useId, useRef, useState } from 'react';
 
 import { MESSAGES, problemMessage } from './messages.ts';
@@ -32,7 +33,11 @@ export interface LayoutProps {
 export function Pages({ model, locale, decides }: LayoutProps) {
   const { tanstack, form } = model;
   const words = MESSAGES[locale];
-  const [step, setStep] = useState(0);
+  // A page shows only the questions the answers so far call for (DNK-102); a page with none is passed over.
+  const values = useSelector(tanstack.store, (state) => state.values);
+  const shown = model.askedIn(values);
+  const pages = form.steps.flatMap((item, index) => (item.fields.some((path) => shown.has(path)) ? [index] : []));
+  const [step, setStep] = useState(() => pages[0] ?? 0);
   const heading = useRef<HTMLHeadingElement>(null);
   const moved = useRef(false);
   const pending = useRef<string | null>(null);
@@ -68,7 +73,10 @@ export function Pages({ model, locale, decides }: LayoutProps) {
   if (current === undefined) {
     return null;
   }
-  const last = step === form.steps.length - 1;
+  const position = Math.max(pages.indexOf(step), 0);
+  const previous = pages.filter((index) => index < step).at(-1);
+  const next = pages.find((index) => index > step);
+  const last = next === undefined;
   const fields = new Map(form.fields.map((item) => [item.path, item]));
 
   return (
@@ -81,7 +89,7 @@ export function Pages({ model, locale, decides }: LayoutProps) {
           return;
         }
         moved.current = true;
-        setStep(step + 1);
+        setStep(next);
       }}
     >
       {(page) => (
@@ -94,11 +102,11 @@ export function Pages({ model, locale, decides }: LayoutProps) {
           }}
         >
           <div className="flex flex-col gap-2">
-            <p className="text-sm text-muted-foreground">{words.step(step + 1, form.steps.length)}</p>
+            <p className="text-sm text-muted-foreground">{words.step(position + 1, pages.length)}</p>
             <Progress
-              value={((step + 1) / form.steps.length) * 100}
-              aria-label={words.step(step + 1, form.steps.length)}
-              getValueLabel={() => words.step(step + 1, form.steps.length)}
+              value={((position + 1) / Math.max(pages.length, 1)) * 100}
+              aria-label={words.step(position + 1, pages.length)}
+              getValueLabel={() => words.step(position + 1, pages.length)}
               className="h-1.5"
             />
             <h2 ref={heading} tabIndex={-1} className="text-2xl font-semibold tracking-tight outline-none">
@@ -108,11 +116,11 @@ export function Pages({ model, locale, decides }: LayoutProps) {
 
           {current.fields.map((path) => {
             const field = fields.get(path);
-            if (field === undefined) {
+            if (field === undefined || !shown.has(path)) {
               return null;
             }
             return (
-              <tanstack.Field key={path} name={model.nameOf(path)} validators={validators(field)}>
+              <tanstack.Field key={path} name={model.nameOf(path)} validators={validators(field, model.asks)}>
                 {(api) => {
                   const problem = firstProblem(api.state.meta.errors);
                   return (
@@ -136,7 +144,7 @@ export function Pages({ model, locale, decides }: LayoutProps) {
           })}
 
           <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
-            {step > 0 ? (
+            {previous !== undefined ? (
               <Button
                 type="button"
                 variant="outline"
@@ -144,7 +152,7 @@ export function Pages({ model, locale, decides }: LayoutProps) {
                 className="h-12 text-base"
                 onClick={() => {
                   moved.current = true;
-                  setStep(step - 1);
+                  setStep(previous);
                 }}
               >
                 {words.back}

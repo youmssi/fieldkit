@@ -49,6 +49,14 @@ export interface FormField {
   /** Personal data: the self-service mode never asks for a field marked `identifier`. */
   pii: boolean;
   identifier: boolean;
+  /** Asked only when an earlier answer is one of these (`x-donka.when`, DNK-102), and then required. */
+  when?: Condition;
+}
+
+/** The answer at `field` is one of `values`. */
+export interface Condition {
+  field: string;
+  values: (string | number | boolean)[];
 }
 
 export interface FormStep {
@@ -104,6 +112,21 @@ function number(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+function condition(value: unknown): Condition | undefined {
+  if (!isObject(value) || typeof value.field !== 'string') {
+    return undefined;
+  }
+  const scalar = (v: unknown): v is string | number | boolean =>
+    typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+  if (scalar(value.equals)) {
+    return { field: value.field, values: [value.equals] };
+  }
+  if (Array.isArray(value.in) && value.in.length > 0 && value.in.every(scalar)) {
+    return { field: value.field, values: value.in };
+  }
+  return undefined;
+}
+
 function field(path: string, schema: Json, required: boolean): FormField | null {
   const type = schema.type;
   if (typeof type !== 'string' || !SCALARS.has(type)) {
@@ -121,10 +144,12 @@ function field(path: string, schema: Json, required: boolean): FormField | null 
   }));
   const format = schema.format === 'date' || schema.format === 'email' ? schema.format : undefined;
   const leaf = path.split('.').at(-1) ?? path;
+  const when = condition(hint.when);
   return {
     path,
     type: type as FieldType,
-    required,
+    // The contract requires a conditional field through its `if`/`then` rule: whenever it is asked.
+    required: required || when !== undefined,
     ...(number(schema.minimum) === undefined ? {} : { minimum: number(schema.minimum) }),
     ...(number(schema.maximum) === undefined ? {} : { maximum: number(schema.maximum) }),
     ...(number(schema.minLength) === undefined ? {} : { minLength: number(schema.minLength) }),
@@ -136,6 +161,7 @@ function field(path: string, schema: Json, required: boolean): FormField | null 
     help: texts(hint.help ?? schema.description),
     pii: hint.pii === true || hint.identifier === true,
     identifier: hint.identifier === true,
+    ...(when ? { when } : {}),
   };
 }
 

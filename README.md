@@ -37,6 +37,12 @@ publishes (`x-donka.form.result`): nothing else the decision returns reaches the
 Donka form's page leaves out identifying fields (`x-donka.identifier`); a file form asks every
 field.
 
+A field with `x-donka.when` (`{ "field": "sector", "equals": "private" }`, or `"in": [ … ]`) is
+asked only while that earlier answer holds, and is required then; the contract states the same
+rule as a draft-07 `if`/`then` on its root's `allOf`, which Studio writes for a Donka form and you
+write yourself in a file form. A field whose condition reads a field the page does not ask is
+never asked, and the answers to questions no longer asked are left out of what is sent.
+
 | Variable                                                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                         | Default                    |
 | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
 | `FIELDKIT_FORMS`                                            | `[{"key":"contact","file":"/forms/contact.json","webhook":"https://…","layout":"pages"},{"key":"pret-salarie","project":"credit","decision":"pret-salarie.json"}]`; `layout` is `questions` (one per screen, the default) or `pages`; `{"catalogue":"credit"}` lists every decision Studio puts in the project's portal (DNK-103), under a key from its path; `FIELDKIT_PRODUCTS` is still read | required                   |

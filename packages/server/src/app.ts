@@ -250,14 +250,15 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
       }
       const problems = check(loaded.form, answers);
       if (problems.length === 0) {
-        problems.push(...checkContract(loaded.contract, answers));
+        problems.push(...checkContract(loaded.contract, answers, loaded.form));
       }
       if (problems.length > 0) {
         return context.json({ error: 'invalid_answers', problems }, 422);
       }
 
       const reference = referenceCode();
-      const request = toRequest(answers);
+      // Answers to questions the other answers no longer ask for (DNK-102) are not sent.
+      const request = toRequest(answers, loaded.form);
       const { source } = setting;
       let reply: Json = { reference };
       let outcome: string | null = null;

@@ -20,7 +20,11 @@ test('an applicant answers one question per screen and reads an indicative resul
   await page.getByRole('button', { name: 'Suivant' }).click();
   await expect(page.getByRole('alert')).toHaveText('Répondez à cette question.');
 
+  // The company is asked only of the private sector (DNK-102): the count follows the answer.
+  await page.getByRole('radio', { name: /Secteur privé/ }).check();
+  await expect(page.getByRole('progressbar')).toHaveText('Question 1 sur 6');
   await page.getByRole('radio', { name: /Secteur public/ }).check();
+  await expect(page.getByRole('progressbar')).toHaveText('Question 1 sur 5');
   await page.getByRole('button', { name: 'Suivant' }).click();
   await expect(page.getByRole('progressbar')).toHaveText('Question 2 sur 5');
   await page.getByRole('textbox').fill('4 500 000');

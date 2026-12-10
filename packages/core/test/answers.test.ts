@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
-import { check, checkField, checkStep, readContract, toRequest } from '../src/index.ts';
+import { asked, check, checkField, checkStep, readContract, selfService, toRequest } from '../src/index.ts';
 
 const form = readContract(readFileSync(new URL('fixtures/retail-credit.schema.json', import.meta.url), 'utf8'));
 
@@ -94,5 +94,73 @@ describe('checkField', () => {
     assert.deepEqual(checkField(field, undefined), { path: 'months', keyword: 'required' });
     assert.deepEqual(checkField(field, 40), { path: 'months', keyword: 'maximum' });
     assert.equal(checkField(field, 12), undefined);
+  });
+});
+
+describe('a question asked only for some answers (DNK-102)', () => {
+  // As Studio writes it: the hint on the field, the rule on the root.
+  const conditional = readContract({
+    type: 'object',
+    required: ['employment'],
+    properties: {
+      employment: { type: 'string', enum: ['public', 'private', 'none'] },
+      nationalId: { type: 'string', 'x-donka': { identifier: true } },
+      employer: {
+        type: 'string',
+        'x-donka': { when: { field: 'employment', in: ['public', 'private'] } },
+      },
+      sector: { type: 'string', 'x-donka': { when: { field: 'employer', equals: 'State' } } },
+      reference: { type: 'string', 'x-donka': { when: { field: 'nationalId', equals: 'known' } } },
+    },
+    allOf: [
+      {
+        if: { required: ['employment'], properties: { employment: { enum: ['public', 'private'] } } },
+        then: { required: ['employer'] },
+      },
+    ],
+  });
+
+  it('reads the condition, and the field is required whenever it is asked', () => {
+    const employer = conditional.fields.find((item) => item.path === 'employer');
+    assert.deepEqual(employer?.when, { field: 'employment', values: ['public', 'private'] });
+    assert.equal(employer.required, true);
+  });
+
+  it('asks a field while its condition holds, and a field depending on a hidden one never', () => {
+    assert.deepEqual([...asked(conditional, { employment: 'none', employer: 'State' })], ['employment', 'nationalId']);
+    assert.deepEqual(
+      [...asked(conditional, { employment: 'private', employer: 'State' })],
+      ['employment', 'nationalId', 'employer', 'sector'],
+    );
+    // Self-service leaves the identifier out, so what depends on it is never asked.
+    assert.deepEqual(
+      [...asked(selfService(conditional), { employment: 'public', nationalId: 'known' })],
+      ['employment', 'employer'],
+    );
+  });
+
+  it('checks a conditional field only when it is asked, and leaves out the answers of hidden fields', () => {
+    assert.deepEqual(check(conditional, { employment: 'none' }), []);
+    assert.deepEqual(check(conditional, { employment: 'public' }), [{ path: 'employer', keyword: 'required' }]);
+    assert.deepEqual(toRequest({ employment: 'none', employer: 'State', sector: 'Health' }, conditional), {
+      employment: 'none',
+    });
+    assert.deepEqual(toRequest({ employment: 'public', employer: 'State', sector: 'Health' }, conditional), {
+      employment: 'public',
+      employer: 'State',
+      sector: 'Health',
+    });
+  });
+
+  it('never asks a field caught in a loop of conditions', () => {
+    const loop = readContract({
+      type: 'object',
+      properties: {
+        a: { type: 'string', 'x-donka': { when: { field: 'b', equals: 'x' } } },
+        b: { type: 'string', 'x-donka': { when: { field: 'a', equals: 'x' } } },
+        c: { type: 'string' },
+      },
+    });
+    assert.deepEqual([...asked(loop, { a: 'x', b: 'x' })], ['c']);
   });
 });

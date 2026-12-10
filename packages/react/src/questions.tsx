@@ -16,6 +16,7 @@ import {
   QuestionnaireSubmit,
   QuestionnaireTitle,
 } from '@donka/fieldkit-ui/components/questionnaire';
+import { useSelector } from '@tanstack/react-form';
 import { useEffect, useState } from 'react';
 
 import { MESSAGES, problemMessage } from './messages.ts';
@@ -29,9 +30,13 @@ import type { LayoutProps } from './pages.tsx';
  * on screen; the form resumes at the first question still unanswered.
  */
 export function Questions({ model, locale, decides }: LayoutProps) {
-  const { tanstack, form, order } = model;
+  const { tanstack, form } = model;
   const words = MESSAGES[locale];
   const fields = new Map(form.fields.map((field) => [field.path, field]));
+  // Only the questions the answers so far call for (DNK-102); the list follows each answer.
+  const values = useSelector(tanstack.store, (state) => state.values);
+  const shown = model.askedIn(values);
+  const order = model.order.filter((path) => shown.has(path));
   const [item, setItem] = useState(
     () => order.find((path) => tanstack.getFieldValue(model.nameOf(path)) === undefined) ?? order.at(-1) ?? '',
   );
@@ -138,7 +143,7 @@ function Question({ model, field, locale }: QuestionProps) {
   const choices = choicesOf(field, locale);
 
   return (
-    <model.tanstack.Field name={model.nameOf(field.path)} validators={validators(field)}>
+    <model.tanstack.Field name={model.nameOf(field.path)} validators={validators(field, model.asks)}>
       {(api) => {
         const problem = firstProblem(api.state.meta.errors);
         const value = api.state.value as Answer | undefined;

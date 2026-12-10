@@ -21,11 +21,43 @@ export interface Problem {
   keyword: string;
 }
 
-/** Nests flat answers into the request the Runtime evaluates; unanswered fields are left out. */
-export function toRequest(answers: Answers): Record<string, unknown> {
+/**
+ * The fields the form asks given the answers so far. A field with a condition (DNK-102) is asked
+ * while the answer it depends on is one of its values, and only if that field is asked itself: a
+ * field the form does not ask (left out in self-service, or hidden by its own condition) answers
+ * nothing.
+ */
+export function asked(form: Form, answers: Answers): Set<string> {
+  const fields = new Map(form.fields.map((item) => [item.path, item]));
+  const memo = new Map<string, boolean>();
+  const visit = (path: string, seen: Set<string>): boolean => {
+    const known = memo.get(path);
+    if (known !== undefined) {
+      return known;
+    }
+    const item = fields.get(path);
+    let shown = item !== undefined;
+    if (item?.when) {
+      const { field: on, values } = item.when;
+      const answer = answers[on];
+      // A loop of conditions can never hold.
+      shown = !seen.has(on) && visit(on, new Set([...seen, path])) && answer !== undefined && values.includes(answer);
+    }
+    memo.set(path, shown);
+    return shown;
+  };
+  return new Set(form.fields.map((item) => item.path).filter((path) => visit(path, new Set([path]))));
+}
+
+/**
+ * Nests flat answers into the request the Runtime evaluates; unanswered fields are left out, and
+ * so are the answers of fields the form no longer asks when `form` is given.
+ */
+export function toRequest(answers: Answers, form?: Form): Record<string, unknown> {
   const request: Record<string, unknown> = {};
+  const shown = form ? asked(form, answers) : null;
   for (const [path, value] of Object.entries(answers)) {
-    if (value === undefined || value === '') {
+    if (value === undefined || value === '' || (shown !== null && !shown.has(path))) {
       continue;
     }
     const segments = path.split('.');
@@ -100,10 +132,11 @@ export function checkField(field: FormField, value: Answer | undefined): Problem
   return keyword === null ? undefined : { path: field.path, keyword };
 }
 
-/** Problems with the answers, one per field; none means the form may be sent. */
+/** Problems with the answers to the fields the form asks, one per field; none means the form may be sent. */
 export function check(form: Form, answers: Answers): Problem[] {
   const problems: Problem[] = [];
-  for (const field of form.fields) {
+  const shown = asked(form, answers);
+  for (const field of form.fields.filter((item) => shown.has(item.path))) {
     const keyword = fieldProblem(field, answers[field.path]);
     if (keyword !== null) {
       problems.push({ path: field.path, keyword });
