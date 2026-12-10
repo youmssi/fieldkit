@@ -16,6 +16,11 @@ import {
   loadConfig,
   referenceCode,
   runtime,
+  brandCss,
+  contrast,
+  FIELDKIT_BRAND,
+  forDark,
+  readBrand,
   signature,
   webhooks,
   type Config,
@@ -71,6 +76,8 @@ const config: Config = {
   ],
   webhookSecret: null,
   webhookDelaysMs: [0],
+  brand: FIELDKIT_BRAND,
+  logo: null,
   host: '127.0.0.1',
   port: 8070,
   rateLimit: 3,
@@ -335,6 +342,85 @@ describe('a form from a file, with a webhook', () => {
     assert.equal(down.logged.at(-1)?.fields?.attempts, 2);
   });
 });
+
+describe('the brand', () => {
+  it("serves Fieldkit's own brand when none is set: no theme variables replaced", async () => {
+    const { instance } = server(() => decided('approve'));
+    assert.deepEqual(await (await instance.request('/api/brand')).json(), {
+      name: { en: 'Fieldkit', fr: 'Fieldkit' },
+      logo: null,
+      appearance: 'device',
+    });
+    const css = await instance.request('/brand.css');
+    assert.equal(css.headers.get('content-type'), 'text/css; charset=utf-8');
+    assert.equal(await css.text(), '');
+    assert.equal((await instance.request('/brand/logo')).status, 404);
+  });
+
+  it("turns an organisation's brand into theme variables, readable in light and dark", async () => {
+    const brand = readBrand({ name: 'Banque Démo', primary: '#00529B', font: 'inter', radius: 1 });
+    assert.deepEqual(brand.name, { en: 'Banque Démo', fr: 'Banque Démo' });
+    const css = brandCss(brand);
+    assert.match(css, /html:root \{[^}]*--primary: #00529b;[^}]*--primary-foreground: #ffffff;/);
+    assert.match(css, /--font-sans: 'Inter Variable'/);
+    assert.match(css, /--radius: 1rem/);
+    // The bank's dark blue is lightened for dark mode until it stands out (3:1) and its text reads (4.5:1).
+    const dark = forDark('#00529b');
+    assert.notEqual(dark, '#00529b');
+    assert.ok(contrast(dark, '#0d1113') >= 3);
+    assert.match(css, new RegExp(`html.dark \\{[^}]*--primary: ${dark};`));
+
+    const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>');
+    const { instance } = server(() => decided('approve'), { brand, logo: { body: svg, type: 'image/svg+xml' } });
+    assert.equal(((await (await instance.request('/api/brand')).json()) as { logo: string }).logo, '/brand/logo');
+    const logo = await instance.request('/brand/logo');
+    assert.equal(logo.headers.get('content-type'), 'image/svg+xml');
+    assert.match(logo.headers.get('content-security-policy') ?? '', /sandbox/);
+  });
+
+  it('refuses a colour people could not read, and says why', () => {
+    assert.throws(() => readBrand({ name: 'Jaune', primary: '#ffd400' }), /too light to stand out on a white page/);
+    assert.throws(() => readBrand({ name: 'Gris', primary: '#777777' }), /no text colour reaches 4\.5:1/);
+    assert.throws(() => readBrand({ name: 'X', primaryDark: '#101010' }), /too dark to stand out in dark mode/);
+    assert.throws(() => readBrand({ name: 'X', primary: 'blue' }), /#rrggbb/);
+    assert.throws(() => readBrand({ name: 'X', font: 'comic' }), /font: one of system, inter/);
+    assert.throws(() => readBrand({ primary: '#00529b' }), /name: required/);
+    // A light-only brand may use a colour that would not stand out in dark mode.
+    assert.equal(readBrand({ name: 'X', primary: '#00529b', appearance: 'light' }).appearance, 'light');
+  });
+
+  it('reads the brand and logo from the settings, naming a wrong one', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'fieldkit-brand-'));
+    const file = join(folder, 'logo.svg');
+    writeFileSync(file, '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    const env = {
+      FIELDKIT_FORMS: JSON.stringify([{ key: 'contact', file: writeContact(folder) }]),
+      FIELDKIT_BRAND: '{"name":"Banque Démo","primary":"#00529b"}',
+      FIELDKIT_BRAND_LOGO_FILE: file,
+    };
+    const loaded = loadConfig(env);
+    assert.equal(loaded.brand.primary, '#00529b');
+    assert.equal(loaded.logo?.type, 'image/svg+xml');
+    assert.equal(
+      loadConfig({ ...env, FIELDKIT_BRAND: undefined, FIELDKIT_BRAND_LOGO_FILE: undefined }).brand,
+      FIELDKIT_BRAND,
+    );
+    assert.throws(
+      () => loadConfig({ ...env, FIELDKIT_BRAND: '{"name":"X","primary":"#ffd400"}' }),
+      /FIELDKIT_BRAND\.primary/,
+    );
+    assert.throws(
+      () => loadConfig({ ...env, FIELDKIT_BRAND_LOGO_FILE: join(folder, 'logo.gif') }),
+      /FIELDKIT_BRAND_LOGO_FILE/,
+    );
+  });
+});
+
+function writeContact(folder: string): string {
+  const file = join(folder, 'contact.json');
+  writeFileSync(file, JSON.stringify(contactContract));
+  return file;
+}
 
 describe('contractIn', () => {
   it('reads the declared contract, and nothing when the decision declares none', () => {

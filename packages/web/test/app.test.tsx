@@ -35,6 +35,7 @@ const summary = { key: 'salary-loan', title: { en: 'Salary loan', fr: 'Prêt aux
 
 function server(submission: () => Response): Handler {
   return (url) => {
+    if (url === '/api/brand') return new Response('', { status: 404 });
     if (url === '/api/forms') return Response.json({ forms: [summary] });
     if (url.endsWith('/contract'))
       return Response.json({ contract, selfService: true, decides: !url.includes('contact') });
