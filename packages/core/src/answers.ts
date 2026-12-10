@@ -1,14 +1,15 @@
 /**
- * Checks a set of answers against the contract, the way the Runtime will.
+ * Checks a set of answers against the contract, in the browser.
  *
  * Answers are kept flat by field path while the form is filled (`{ "applicant.age": 34 }`);
- * `toRequest` nests them into the request the Runtime evaluates. Validation runs the contract
- * itself through a draft-07 validator, so the form refuses exactly what the Runtime refuses.
+ * `toRequest` nests them into the request the Runtime evaluates.
+ *
+ * `check` applies the contract's own rules for every field a form draws: required, type, allowed
+ * values, bounds, lengths and the date and email formats. It generates no code, so it runs under
+ * a strict content security policy. `fieldkit-server` checks the whole contract once more with a
+ * full draft-07 validator before the Runtime is asked, and it decides.
  */
-import { Ajv, type ErrorObject } from 'ajv';
-import addFormats from 'ajv-formats';
-
-import type { Form } from './contract.ts';
+import type { Form, FormField } from './contract.ts';
 
 export type Answer = string | number | boolean;
 export type Answers = Record<string, Answer | undefined>;
@@ -44,32 +45,62 @@ export function toRequest(answers: Answers): Record<string, unknown> {
   return request;
 }
 
-const ajv = new Ajv({ allErrors: true, strict: false });
-addFormats.default(ajv, ['date', 'email']);
+const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function pathOf(error: ErrorObject): string {
-  const base = error.instancePath.split('/').filter(Boolean).join('.');
-  if (error.keyword === 'required') {
-    const missing = (error.params as { missingProperty: string }).missingProperty;
-    return base ? `${base}.${missing}` : missing;
+function validDate(value: string): boolean {
+  const match = DATE.exec(value);
+  if (!match) {
+    return false;
   }
-  return base;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
-/** Problems with the answers, one per field and keyword; none means the Runtime accepts them. */
-export function check(form: Form, answers: Answers): Problem[] {
-  const validate = ajv.compile(form.schema);
-  if (validate(toRequest(answers))) {
-    return [];
+function fieldProblem(field: FormField, value: Answer | undefined): string | null {
+  if (value === undefined || value === '') {
+    return field.required ? 'required' : null;
   }
-  const seen = new Set<string>();
+  switch (field.type) {
+    case 'boolean':
+      if (typeof value !== 'boolean') return 'type';
+      break;
+    case 'string':
+      if (typeof value !== 'string') return 'type';
+      break;
+    case 'number':
+      if (typeof value !== 'number' || !Number.isFinite(value)) return 'type';
+      break;
+    case 'integer':
+      if (typeof value !== 'number' || !Number.isInteger(value)) return 'type';
+      break;
+  }
+  if (field.options.length > 0 && !field.options.some((option) => option.value === value)) {
+    return 'enum';
+  }
+  if (typeof value === 'number') {
+    if (field.minimum !== undefined && value < field.minimum) return 'minimum';
+    if (field.maximum !== undefined && value > field.maximum) return 'maximum';
+  }
+  if (typeof value === 'string') {
+    // JSON Schema counts code points, not UTF-16 units.
+    const length = Array.from(value).length;
+    if (field.minLength !== undefined && length < field.minLength) return 'minLength';
+    if (field.maxLength !== undefined && length > field.maxLength) return 'maxLength';
+    if (field.format === 'date' && !validDate(value)) return 'format';
+    if (field.format === 'email' && !EMAIL.test(value)) return 'format';
+  }
+  return null;
+}
+
+/** Problems with the answers, one per field; none means the form may be sent. */
+export function check(form: Form, answers: Answers): Problem[] {
   const problems: Problem[] = [];
-  for (const error of validate.errors ?? []) {
-    const problem = { path: pathOf(error), keyword: error.keyword };
-    const key = `${problem.path}\u0000${problem.keyword}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      problems.push(problem);
+  for (const field of form.fields) {
+    const keyword = fieldProblem(field, answers[field.path]);
+    if (keyword !== null) {
+      problems.push({ path: field.path, keyword });
     }
   }
   return problems;

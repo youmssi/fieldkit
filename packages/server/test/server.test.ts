@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
 import {
   app,
+  checkContract,
   clientAddress,
+  CONTENT_SECURITY_POLICY,
   ConfigError,
   contractIn,
   limiter,
@@ -69,6 +72,7 @@ const config: Config = {
   trustedProxies: [],
   contractTtlMs: 60_000,
   runtimeTimeoutMs: 1_000,
+  webDir: null,
 };
 
 interface Call {
@@ -274,5 +278,52 @@ describe('loadConfig', () => {
     assert.throws(() => loadConfig({ ...env, FIELDKIT_PRODUCTS: '[{"key":"Bad Key"}]' }), /key/);
     assert.throws(() => loadConfig({ ...env, FIELDKIT_RATE_LIMIT: '0' }), /FIELDKIT_RATE_LIMIT/);
     assert.throws(() => loadConfig({ ...env, FIELDKIT_LISTEN: 'nowhere' }), /FIELDKIT_LISTEN/);
+  });
+});
+
+describe('the page', () => {
+  function withPage() {
+    const folder = mkdtempSync(join(tmpdir(), 'fieldkit-page-'));
+    mkdirSync(join(folder, 'assets'));
+    writeFileSync(join(folder, 'index.html'), '<!doctype html><title>Fieldkit</title>');
+    writeFileSync(join(folder, 'assets', 'index-1.js'), 'console.log(1)');
+    writeFileSync(join(tmpdir(), 'secret.txt'), 'outside');
+    return server(() => decided('approve'), { webDir: folder }).instance;
+  }
+
+  it('serves the page on any path outside the API, with a strict content security policy', async () => {
+    const instance = withPage();
+    for (const path of ['/', '/fr', '/products/salary-loan']) {
+      const response = await instance.request(path);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
+      assert.equal(response.headers.get('content-security-policy'), CONTENT_SECURITY_POLICY);
+      assert.equal(response.headers.get('x-frame-options'), 'DENY');
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+    }
+    assert.match(CONTENT_SECURITY_POLICY, /script-src 'self';/);
+  });
+
+  it('caches built assets and reads nothing outside the page folder', async () => {
+    const instance = withPage();
+    const asset = await instance.request('/assets/index-1.js');
+    assert.equal(asset.status, 200);
+    assert.equal(asset.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+    assert.equal((await instance.request('/assets/missing.js')).status, 404);
+    assert.equal((await instance.request('/assets/..%2F..%2Fsecret.txt')).status, 404);
+    assert.equal((await instance.request('/api/health')).status, 200);
+  });
+});
+
+describe('checkContract', () => {
+  it('applies every keyword of the contract, including those a form does not draw', () => {
+    const strict = {
+      type: 'object',
+      required: ['code'],
+      properties: { code: { type: 'string', pattern: '^[0-9]{3}$' } },
+    };
+    assert.deepEqual(checkContract(strict, { code: '12a' }), [{ path: 'code', keyword: 'pattern' }]);
+    assert.deepEqual(checkContract(strict, { code: '123' }), []);
+    assert.deepEqual(checkContract(strict, {}), [{ path: 'code', keyword: 'required' }]);
   });
 });

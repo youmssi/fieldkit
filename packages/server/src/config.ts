@@ -4,6 +4,7 @@
  * default for anything that decides where answers go.
  */
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 export interface Product {
   /** The product's key in Fieldkit's URLs (`pret-salarie`). */
@@ -27,6 +28,8 @@ export interface Config {
   /** How long a contract read from the Runtime is reused, in milliseconds. */
   contractTtlMs: number;
   runtimeTimeoutMs: number;
+  /** The folder of the built page; `null` serves the API only. */
+  webDir: string | null;
 }
 
 export class ConfigError extends Error {
@@ -129,5 +132,9 @@ export function loadConfig(env: Env): Config {
       .filter(Boolean),
     contractTtlMs: positive(env, 'FIELDKIT_CONTRACT_TTL_SECONDS', 60) * 1000,
     runtimeTimeoutMs: positive(env, 'FIELDKIT_RUNTIME_TIMEOUT_SECONDS', 10) * 1000,
+    webDir:
+      env.FIELDKIT_WEB_DIR === 'none'
+        ? null
+        : (env.FIELDKIT_WEB_DIR ?? fileURLToPath(new URL('../../web/dist', import.meta.url))),
   };
 }
