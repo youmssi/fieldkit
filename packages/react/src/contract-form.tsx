@@ -1,7 +1,20 @@
-import { check, checkStep, text, toRequest } from '@donka/fieldkit-core';
+import { check, checkField, text, toRequest } from '@donka/fieldkit-core';
 import type { Answer, Answers, Form, FormField, Locale, Problem } from '@donka/fieldkit-core';
+import { Button } from '@donka/fieldkit-ui/components/button';
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+  FieldTitle,
+} from '@donka/fieldkit-ui/components/field';
+import { Input } from '@donka/fieldkit-ui/components/input';
+import { Progress } from '@donka/fieldkit-ui/components/progress';
+import { RadioGroup, RadioGroupItem } from '@donka/fieldkit-ui/components/radio-group';
 import { useForm } from '@tanstack/react-form';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import { MESSAGES, problemMessage } from './messages.ts';
 
@@ -17,21 +30,43 @@ export interface ContractFormProps {
   onAnswersChange?: (answers: Answers) => void;
 }
 
+/** Reads the value at a dotted path in the form's nested values. */
+function valueAt(values: unknown, path: string): Answer | undefined {
+  let node: unknown = values;
+  for (const segment of path.split('.')) {
+    if (typeof node !== 'object' || node === null) {
+      return undefined;
+    }
+    node = (node as Record<string, unknown>)[segment];
+  }
+  return typeof node === 'string' || typeof node === 'number' || typeof node === 'boolean' ? node : undefined;
+}
+
 /**
- * One step at a time, with progress: each step is checked against the contract before the next
- * one opens, and the whole request once more before it is sent.
+ * One step at a time, with progress. TanStack Form holds the answers, nested the way the Runtime
+ * reads them; each field validates against the contract when its step is submitted, and the whole
+ * request is checked once more before it is sent.
  */
 export function ContractForm({ form, locale, onSubmit, initialAnswers = {}, onAnswersChange }: ContractFormProps) {
   const words = MESSAGES[locale];
   const [step, setStep] = useState(0);
-  const [problems, setProblems] = useState<Problem[]>([]);
   const heading = useRef<HTMLHeadingElement>(null);
-  const answers = useRef<Answers>({ ...initialAnswers });
+  const moved = useRef(false);
+  const revalidate = useRef(false);
+
+  const answersOf = (values: unknown): Answers =>
+    Object.fromEntries(form.fields.map((field) => [field.path, valueAt(values, field.path)]));
 
   const tanstack = useForm({
-    defaultValues: initialAnswers,
-    onSubmit: async () => {
-      await onSubmit(toRequest(answers.current), { ...answers.current });
+    defaultValues: toRequest(initialAnswers),
+    onSubmit: async ({ value }) => {
+      const answers = answersOf(value);
+      await onSubmit(toRequest(answers), answers);
+    },
+    listeners: {
+      onChange: ({ formApi }) => {
+        onAnswersChange?.(answersOf(formApi.state.values));
+      },
     },
   });
 
@@ -39,35 +74,47 @@ export function ContractForm({ form, locale, onSubmit, initialAnswers = {}, onAn
   const current = form.steps[step];
   const last = step === form.steps.length - 1;
 
-  const moved = useRef(false);
+  // Validates the fields of the step on screen; their errors live in TanStack's field state.
+  async function validateStep(): Promise<boolean> {
+    const results = await Promise.all(
+      (current?.fields ?? []).map(async (path) => tanstack.validateField(path, 'submit')),
+    );
+    return results.every((errors) => errors.length === 0);
+  }
+
   // Focus the new step's heading as soon as it is shown, before anything can be typed into it:
   // deferring it would send keystrokes already on their way to the heading instead of a field.
+  // A step reopened because of a problem shows that problem at once.
   useEffect(() => {
     if (moved.current) {
       heading.current?.focus();
     }
+    if (revalidate.current) {
+      revalidate.current = false;
+      void validateStep();
+    }
   }, [step]);
 
-  function show(next: number, found: Problem[]) {
+  function show(next: number, withProblems = false) {
     moved.current = true;
-    setProblems(found);
+    revalidate.current = withProblems;
     setStep(next);
   }
 
   async function advance() {
-    const found = checkStep(form, answers.current, step);
-    if (found.length > 0) {
-      setProblems(found);
+    if (!(await validateStep())) {
       return;
     }
     if (!last) {
-      show(step + 1, []);
+      show(step + 1);
       return;
     }
-    const remaining = check(form, answers.current);
+    const remaining: Problem[] = check(form, answersOf(tanstack.state.values));
     if (remaining.length > 0) {
       const first = form.steps.findIndex((item) => remaining.some((problem) => item.fields.includes(problem.path)));
-      show(first === -1 ? step : first, remaining);
+      if (first !== -1 && first !== step) {
+        show(first, true);
+      }
       return;
     }
     await tanstack.handleSubmit();
@@ -88,19 +135,12 @@ export function ContractForm({ form, locale, onSubmit, initialAnswers = {}, onAn
     >
       <div className="flex flex-col gap-2">
         <p className="text-sm text-muted-foreground">{words.step(step + 1, form.steps.length)}</p>
-        <div
-          className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-          role="progressbar"
-          aria-valuemin={1}
-          aria-valuemax={form.steps.length}
-          aria-valuenow={step + 1}
+        <Progress
+          value={((step + 1) / form.steps.length) * 100}
           aria-label={words.step(step + 1, form.steps.length)}
-        >
-          <div
-            className="h-full rounded-full bg-primary transition-all"
-            style={{ width: `${String(((step + 1) / form.steps.length) * 100)}%` }}
-          />
-        </div>
+          getValueLabel={() => words.step(step + 1, form.steps.length)}
+          className="h-1.5"
+        />
         <h2 ref={heading} tabIndex={-1} className="text-2xl font-semibold tracking-tight outline-none">
           {text(current.title, locale)}
         </h2>
@@ -111,44 +151,49 @@ export function ContractForm({ form, locale, onSubmit, initialAnswers = {}, onAn
         if (field === undefined) {
           return null;
         }
-        const problem = problems.find((item) => item.path === path);
         return (
-          <tanstack.Field key={path} name={path}>
-            {(state) => (
-              <Question
-                field={field}
-                locale={locale}
-                value={state.state.value}
-                error={problem ? problemMessage(problem, field, locale) : undefined}
-                onChange={(value) => {
-                  state.handleChange(value);
-                  answers.current = { ...answers.current, [path]: value };
-                  setProblems((previous) => previous.filter((item) => item.path !== path));
-                  onAnswersChange?.({ ...answers.current });
-                }}
-              />
-            )}
+          <tanstack.Field
+            key={path}
+            name={path}
+            validators={{ onSubmit: ({ value }) => checkField(field, value as Answer | undefined) }}
+          >
+            {(api) => {
+              const problem = api.state.meta.errors.find((error): error is Problem => error !== undefined);
+              return (
+                <Question
+                  field={field}
+                  locale={locale}
+                  value={api.state.value as Answer | undefined}
+                  error={problem ? problemMessage(problem, field, locale) : undefined}
+                  onChange={(value) => {
+                    api.handleChange(value);
+                  }}
+                />
+              );
+            }}
           </tanstack.Field>
         );
       })}
 
       <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
         {step > 0 ? (
-          <button
+          <Button
             type="button"
-            className="h-12 rounded-lg border px-6 text-base font-medium"
+            variant="outline"
+            size="lg"
+            className="h-12 text-base"
             onClick={() => {
-              show(step - 1, []);
+              show(step - 1);
             }}
           >
             {words.back}
-          </button>
+          </Button>
         ) : (
           <span />
         )}
-        <button type="submit" className="h-12 rounded-lg bg-primary px-6 text-base font-medium text-primary-foreground">
+        <Button type="submit" size="lg" className="h-12 text-base">
           {last ? words.submit : words.next}
-        </button>
+        </Button>
       </div>
     </form>
   );
@@ -172,34 +217,9 @@ function parseNumber(raw: string, integer: boolean): Answer | undefined {
   return Number.isFinite(value) && (!integer || Number.isInteger(value)) ? value : raw;
 }
 
-function Question({ field, locale, value, error, onChange }: QuestionProps) {
+function Question(props: QuestionProps) {
+  const { field, locale } = props;
   const words = MESSAGES[locale];
-  const id = useId();
-  const label = text(field.label, locale);
-  const help = text(field.help, locale);
-  const describedBy = [help ? `${id}-help` : '', error ? `${id}-error` : ''].filter(Boolean).join(' ') || undefined;
-
-  const legend = (
-    <>
-      {label}
-      {field.required ? null : <span className="ml-2 text-sm font-normal text-muted-foreground">{words.optional}</span>}
-    </>
-  );
-  const notes = (
-    <>
-      {help ? (
-        <p id={`${id}-help`} className="text-sm text-muted-foreground">
-          {help}
-        </p>
-      ) : null}
-      {error ? (
-        <p id={`${id}-error`} className="text-sm font-medium text-destructive" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </>
-  );
-
   const choices =
     field.type === 'boolean'
       ? [
@@ -208,69 +228,80 @@ function Question({ field, locale, value, error, onChange }: QuestionProps) {
         ]
       : field.options.map((option) => ({ value: option.value, label: text(option.label, locale) }));
 
-  if (choices.length > 0) {
-    return (
-      <fieldset className="flex flex-col gap-3" aria-describedby={describedBy} aria-invalid={error ? true : undefined}>
-        <legend className="mb-1 text-base font-medium">{legend}</legend>
-        <div className="grid gap-2 sm:grid-cols-2">
-          {choices.map((choice) => {
-            const checked = value === choice.value;
-            return (
-              <label
-                key={String(choice.value)}
-                className={`flex min-h-12 cursor-pointer items-center gap-3 rounded-lg border px-4 py-3 text-base ${
-                  checked ? 'border-primary bg-primary/5' : ''
-                }`}
-              >
-                <input
-                  type="radio"
-                  name={field.path}
-                  className="size-4 accent-current"
-                  checked={checked}
-                  onChange={() => {
-                    onChange(choice.value);
-                  }}
-                />
-                {choice.label}
-              </label>
-            );
-          })}
-        </div>
-        {notes}
-      </fieldset>
-    );
-  }
+  return choices.length > 0 ? <ChoiceQuestion {...props} choices={choices} /> : <TypedQuestion {...props} />;
+}
 
+function Title({ field, locale }: { field: FormField; locale: Locale }) {
   return (
-    <TypedQuestion
-      {...{ field, locale, value, error, onChange }}
-      legend={legend}
-      notes={notes}
-      id={id}
-      describedBy={describedBy}
-    />
+    <>
+      {text(field.label, locale)}
+      {field.required ? null : (
+        <span className="text-sm font-normal text-muted-foreground">{MESSAGES[locale].optional}</span>
+      )}
+    </>
   );
 }
 
-interface TypedQuestionProps extends QuestionProps {
-  legend: ReactNode;
-  notes: ReactNode;
-  id: string;
-  describedBy: string | undefined;
+interface ChoiceQuestionProps extends QuestionProps {
+  choices: { value: Answer; label: string }[];
+}
+
+/** One answer among the contract's allowed values, as shadcn choice cards. */
+function ChoiceQuestion({ field, locale, value, error, onChange, choices }: ChoiceQuestionProps) {
+  const id = useId();
+  const help = text(field.help, locale);
+  const selected = choices.findIndex((choice) => choice.value === value);
+  const describedBy = [help ? `${id}-help` : '', error ? `${id}-error` : ''].filter(Boolean).join(' ') || undefined;
+
+  return (
+    <FieldSet aria-describedby={describedBy} data-invalid={error ? true : undefined}>
+      <FieldLegend className="mb-1 flex items-center gap-2">
+        <Title field={field} locale={locale} />
+      </FieldLegend>
+      {help ? <FieldDescription id={`${id}-help`}>{help}</FieldDescription> : null}
+      <RadioGroup
+        name={field.path}
+        className="grid gap-2 sm:grid-cols-2"
+        value={selected === -1 ? '' : String(selected)}
+        aria-invalid={error ? true : undefined}
+        onValueChange={(index) => {
+          onChange(choices[Number(index)]?.value);
+        }}
+      >
+        {choices.map((choice, index) => (
+          <FieldLabel key={String(choice.value)} htmlFor={`${id}-${String(index)}`}>
+            <Field orientation="horizontal" className="min-h-12 px-4 py-3">
+              <RadioGroupItem
+                value={String(index)}
+                id={`${id}-${String(index)}`}
+                aria-invalid={error ? true : undefined}
+              />
+              <FieldTitle className="text-base font-normal">{choice.label}</FieldTitle>
+            </Field>
+          </FieldLabel>
+        ))}
+      </RadioGroup>
+      {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
+    </FieldSet>
+  );
 }
 
 /** A typed answer. A number keeps what was typed (`1,` on the way to `1,5`) while its value is parsed. */
-function TypedQuestion({ field, value, error, onChange, legend, notes, id, describedBy }: TypedQuestionProps) {
+function TypedQuestion({ field, locale, value, error, onChange }: QuestionProps) {
+  const id = useId();
+  const help = text(field.help, locale);
   const numeric = field.type === 'number' || field.type === 'integer';
   const [raw, setRaw] = useState(value === undefined ? '' : String(value));
+  const describedBy = [help ? `${id}-help` : '', error ? `${id}-error` : ''].filter(Boolean).join(' ') || undefined;
+
   return (
-    <div className="flex flex-col gap-2">
-      <label htmlFor={id} className="text-base font-medium">
-        {legend}
-      </label>
-      <input
+    <Field data-invalid={error ? true : undefined}>
+      <FieldLabel htmlFor={id} className="text-base">
+        <Title field={field} locale={locale} />
+      </FieldLabel>
+      <Input
         id={id}
-        className="h-12 rounded-lg border bg-background px-4 text-base"
+        className="h-12 text-base md:text-base"
         type={field.format === 'date' ? 'date' : field.format === 'email' ? 'email' : 'text'}
         inputMode={numeric ? (field.type === 'integer' ? 'numeric' : 'decimal') : undefined}
         value={raw}
@@ -282,7 +313,8 @@ function TypedQuestion({ field, value, error, onChange, legend, notes, id, descr
           onChange(numeric ? parseNumber(typed, field.type === 'integer') : typed === '' ? undefined : typed);
         }}
       />
-      {notes}
-    </div>
+      {help ? <FieldDescription id={`${id}-help`}>{help}</FieldDescription> : null}
+      {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
+    </Field>
   );
 }
