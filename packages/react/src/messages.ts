@@ -4,8 +4,11 @@ import type { FormField, Locale, Problem } from '@donka/fieldkit-core';
 export const MESSAGES = {
   en: {
     step: (current: number, total: number) => `Step ${current} of ${total}`,
+    question: (current: number, total: number) => `Question ${current} of ${total}`,
     back: 'Back',
     next: 'Next',
+    skip: 'Skip',
+    answerOrSkip: 'Answer this question, or skip it.',
     submit: 'See my result',
     send: 'Send',
     yes: 'Yes',
@@ -26,8 +29,11 @@ export const MESSAGES = {
   },
   fr: {
     step: (current: number, total: number) => `Étape ${current} sur ${total}`,
+    question: (current: number, total: number) => `Question ${current} sur ${total}`,
     back: 'Retour',
     next: 'Suivant',
+    skip: 'Passer',
+    answerOrSkip: 'Répondez à cette question, ou passez-la.',
     submit: 'Voir mon résultat',
     send: 'Envoyer',
     yes: 'Oui',

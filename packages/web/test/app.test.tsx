@@ -38,7 +38,7 @@ function server(submission: () => Response): Handler {
     if (url === '/api/brand') return new Response('', { status: 404 });
     if (url === '/api/forms') return Response.json({ forms: [summary] });
     if (url.endsWith('/contract'))
-      return Response.json({ contract, selfService: true, decides: !url.includes('contact') });
+      return Response.json({ contract, selfService: true, decides: !url.includes('contact'), layout: 'pages' });
     return submission();
   };
 }

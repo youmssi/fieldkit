@@ -16,8 +16,8 @@
   },
   "dependencies": {
     "@donka/fieldkit-core": "workspace:*",
-    "@tanstack/react-form": "1.33.5",
-    "@donka/fieldkit-ui": "workspace:*"
+    "@donka/fieldkit-ui": "workspace:*",
+    "@tanstack/react-form": "1.33.6"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^7.0.1",

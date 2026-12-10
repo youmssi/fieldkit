@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
 
-test('an applicant answers, step by step, and reads an indicative result with a reference', async ({ page }) => {
+test('an applicant answers one question per screen and reads an indicative result with a reference', async ({
+  page,
+}) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => {
@@ -9,18 +11,26 @@ test('an applicant answers, step by step, and reads an indicative result with a 
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Prêt aux salariés' }).click();
-  await expect(page.getByRole('heading', { name: 'Votre emploi' })).toBeVisible();
+  await expect(page.getByRole('progressbar')).toHaveText('Question 1 sur 5');
   await page.getByRole('button', { name: 'Suivant' }).click();
-  await expect(page.getByRole('alert')).toHaveCount(3);
+  await expect(page.getByRole('alert')).toHaveText('Répondez à cette question.');
 
-  await page.getByRole('radio', { name: 'Secteur public' }).check();
-  await page.getByLabel('Salaire net mensuel (GNF)').fill('4 500 000');
-  await page.getByRole('radio', { name: 'Oui' }).check();
+  await page.getByRole('radio', { name: /Secteur public/ }).check();
   await page.getByRole('button', { name: 'Suivant' }).click();
-  await expect(page.getByRole('heading', { name: 'Votre prêt' })).toBeFocused();
+  await expect(page.getByRole('progressbar')).toHaveText('Question 2 sur 5');
+  await page.getByRole('textbox').fill('4 500 000');
+  await page.keyboard.press('Enter');
 
-  await page.getByLabel('Montant (GNF)').fill('20000000');
-  await page.getByLabel('Durée (mois)').fill('24');
+  // A choice answers with its letter, and Enter moves on.
+  await expect(page.getByRole('progressbar')).toHaveText('Question 3 sur 5');
+  await page.keyboard.press('a');
+  await expect(page.getByRole('radio', { name: /Oui/ })).toBeChecked();
+  await page.keyboard.press('Enter');
+
+  await expect(page.getByRole('progressbar')).toHaveText('Question 4 sur 5');
+  await page.getByRole('textbox').fill('20000000');
+  await page.keyboard.press('Enter');
+  await page.getByRole('textbox').fill('24');
   await page.getByRole('button', { name: 'Voir mon résultat' }).click();
 
   await expect(page.getByText('Éligible a priori')).toBeVisible();

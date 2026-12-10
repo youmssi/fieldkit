@@ -33,7 +33,12 @@ export interface FormSetting {
   source: DonkaSource | FileSource;
   /** Where each submission is also sent, signed; `null` for none. */
   webhook: string | null;
+  /** How the public page asks: one question per screen (the default) or pages of questions. */
+  layout: Layout;
 }
+
+export const LAYOUTS = ['questions', 'pages'] as const;
+export type Layout = (typeof LAYOUTS)[number];
 
 export interface Config {
   forms: FormSetting[];
@@ -161,7 +166,7 @@ function forms(env: Env): FormSetting[] {
   return parsed.map((item: unknown, index) => {
     const at = `${name}[${String(index)}]`;
     const entry = isObject(item) ? item : {};
-    const { key, webhook } = entry;
+    const { key, webhook, layout = 'questions' } = entry;
     if (typeof key !== 'string' || !KEY.test(key)) {
       throw new ConfigError(`${at}.key: lowercase letters, digits and dashes`);
     }
@@ -172,7 +177,10 @@ function forms(env: Env): FormSetting[] {
     if (webhook !== undefined && (typeof webhook !== 'string' || !/^https?:\/\/[^/]/.test(webhook))) {
       throw new ConfigError(`${at}.webhook: an http(s) URL`);
     }
-    return { key, source: source(entry, at), webhook: webhook ?? null };
+    if (!LAYOUTS.includes(layout as Layout)) {
+      throw new ConfigError(`${at}.layout: "questions" (one question per screen) or "pages"`);
+    }
+    return { key, source: source(entry, at), webhook: webhook ?? null, layout: layout as Layout };
   });
 }
 

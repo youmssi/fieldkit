@@ -72,7 +72,12 @@ const rulesDocument = {
 const config: Config = {
   runtime: { url: 'http://runtime.internal', token: 'dnk_rt_secret' },
   forms: [
-    { key: 'salary-loan', source: { kind: 'donka', project: 'credit', decision: 'loans/salary.json' }, webhook: null },
+    {
+      key: 'salary-loan',
+      source: { kind: 'donka', project: 'credit', decision: 'loans/salary.json' },
+      webhook: null,
+      layout: 'questions',
+    },
   ],
   webhookSecret: null,
   webhookDelaysMs: [0],
@@ -155,7 +160,12 @@ describe('fieldkit-server', () => {
     });
     const served = await instance.request('/api/forms/salary-loan/contract');
     assert.equal(served.headers.get('cache-control'), 'no-store');
-    assert.deepEqual(await served.json(), { contract, selfService: true, decides: true });
+    assert.deepEqual(await served.json(), {
+      contract,
+      selfService: true,
+      decides: true,
+      layout: 'questions',
+    });
     assert.equal((await instance.request('/api/forms/other/contract')).status, 404);
   });
 
@@ -267,6 +277,7 @@ describe('a form from a file, with a webhook', () => {
             key: 'contact',
             source: { kind: 'file', path: 'contact.json', contract: contactContract },
             webhook: 'https://hooks.example.org/fieldkit',
+            layout: 'pages',
           },
         ],
         webhookSecret: 'whsec',
@@ -296,6 +307,7 @@ describe('a form from a file, with a webhook', () => {
       contract: contactContract,
       selfService: false,
       decides: false,
+      layout: 'pages',
     });
     const invalid = await send(instance, { name: 'Awa', email: 'not-an-email' });
     assert.equal(invalid.status, 422);
@@ -497,6 +509,7 @@ describe('loadConfig', () => {
     assert.equal(loaded.webhookSecret, 'whsec');
     assert.deepEqual(loaded.webhookDelaysMs, [0, 5_000, 30_000, 120_000, 600_000]);
     assert.deepEqual(loaded.forms[0]?.source, { kind: 'file', path: file, contract: contactContract });
+    assert.equal(loaded.forms[0].layout, 'questions');
     writeFileSync(file, '{"type":"array"}');
     assert.throws(() => loadConfig({ FIELDKIT_FORMS: forms, FIELDKIT_WEBHOOK_SECRET: 'whsec' }), /\.file:/);
   });
@@ -508,6 +521,14 @@ describe('loadConfig', () => {
     assert.throws(
       () => loadConfig({ ...env, FIELDKIT_PRODUCTS: env.FIELDKIT_FORMS }),
       /FIELDKIT_FORMS or FIELDKIT_PRODUCTS/,
+    );
+    assert.throws(
+      () =>
+        loadConfig({
+          ...env,
+          FIELDKIT_FORMS: '[{"key":"a","project":"p","decision":"d.json","layout":"wizard"}]',
+        }),
+      /\.layout:/,
     );
     assert.throws(() => loadConfig({ ...env, FIELDKIT_RATE_LIMIT: '0' }), /FIELDKIT_RATE_LIMIT/);
     assert.throws(() => loadConfig({ ...env, FIELDKIT_LISTEN: 'nowhere' }), /FIELDKIT_LISTEN/);
