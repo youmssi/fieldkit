@@ -12,11 +12,13 @@ import {
   checkContract,
   clientAddress,
   CONTENT_SECURITY_POLICY,
+  contentSecurityPolicy,
   ConfigError,
   contractIn,
   decisionsIn,
   keyOf,
   limiter,
+  publicAddress,
   loadConfig,
   referenceCode,
   runtime,
@@ -82,12 +84,16 @@ const config: Config = {
       source: { kind: 'donka', project: 'credit', decision: 'loans/salary.json' },
       webhook: null,
       layout: 'questions',
+      closed: null,
+      embed: [],
     },
   ],
   webhookSecret: null,
   webhookDelaysMs: [0],
   brand: FIELDKIT_BRAND,
   logo: null,
+  portal: { headline: null, consent: null },
+  publicHosts: [],
   host: '127.0.0.1',
   port: 8070,
   rateLimit: 3,
@@ -206,7 +212,7 @@ describe("a Donka project's catalogue", () => {
   it('lists each decision Studio puts in the portal, with its entry, and serves it under a key from its path', async () => {
     const { instance, calls } = server(() => decided('approve'), {
       forms: [],
-      catalogues: [{ project: 'retail', webhook: null, layout: 'pages' }],
+      catalogues: [{ project: 'retail', webhook: null, layout: 'pages', closed: null, embed: [] }],
     });
     assert.deepEqual(await (await instance.request('/api/forms')).json(), {
       forms: [
@@ -219,6 +225,7 @@ describe("a Donka project's catalogue", () => {
             summary: { en: 'For employees', fr: 'Pour les salariés' },
             minutes: 3,
           },
+          closed: false,
         },
         {
           key: 'sme',
@@ -228,6 +235,7 @@ describe("a Donka project's catalogue", () => {
             order: 1,
             summary: { en: '', fr: '' },
           },
+          closed: false,
         },
       ],
     });
@@ -255,9 +263,11 @@ describe("a Donka project's catalogue", () => {
           source: { kind: 'donka', project: 'retail', decision: 'sme.json' },
           webhook: null,
           layout: 'questions',
+          closed: null,
+          embed: [],
         },
       ],
-      catalogues: [{ project: 'retail', webhook: null, layout: 'questions' }],
+      catalogues: [{ project: 'retail', webhook: null, layout: 'questions', closed: null, embed: [] }],
     });
     const { forms } = (await (await instance.request('/api/forms')).json()) as { forms: { key: string }[] };
     assert.deepEqual(
@@ -281,7 +291,9 @@ describe('fieldkit-server', () => {
   it('lists forms by the title the release publishes, and serves their contract', async () => {
     const { instance } = server(() => decided('approve'));
     assert.deepEqual(await (await instance.request('/api/forms')).json(), {
-      forms: [{ key: 'salary-loan', title: { en: 'Salary loan', fr: 'Prêt aux salariés' }, catalogue: null }],
+      forms: [
+        { key: 'salary-loan', title: { en: 'Salary loan', fr: 'Prêt aux salariés' }, catalogue: null, closed: false },
+      ],
     });
     const served = await instance.request('/api/forms/salary-loan/contract');
     assert.equal(served.headers.get('cache-control'), 'no-store');
@@ -290,6 +302,7 @@ describe('fieldkit-server', () => {
       selfService: true,
       decides: true,
       layout: 'questions',
+      closed: null,
     });
     assert.equal((await instance.request('/api/forms/other/contract')).status, 404);
   });
@@ -403,6 +416,8 @@ describe('a form from a file, with a webhook', () => {
             source: { kind: 'file', path: 'contact.json', contract: contactContract },
             webhook: 'https://hooks.example.org/fieldkit',
             layout: 'pages',
+            closed: null,
+            embed: [],
           },
         ],
         webhookSecret: 'whsec',
@@ -426,13 +441,14 @@ describe('a form from a file, with a webhook', () => {
   it('serves the form with no Runtime, asks every field, and answers with a reference only', async () => {
     const { instance, received, delivery } = standalone(() => new Response('', { status: 204 }));
     assert.deepEqual(await (await instance.request('/api/forms')).json(), {
-      forms: [{ key: 'contact', title: { en: 'Contact us', fr: 'Contactez-nous' }, catalogue: null }],
+      forms: [{ key: 'contact', title: { en: 'Contact us', fr: 'Contactez-nous' }, catalogue: null, closed: false }],
     });
     assert.deepEqual(await (await instance.request('/api/forms/contact/contract')).json(), {
       contract: contactContract,
       selfService: false,
       decides: false,
       layout: 'pages',
+      closed: null,
     });
     const invalid = await send(instance, { name: 'Awa', email: 'not-an-email' });
     assert.equal(invalid.status, 422);
@@ -487,6 +503,8 @@ describe('the brand', () => {
       name: { en: 'Fieldkit', fr: 'Fieldkit' },
       logo: null,
       appearance: 'device',
+      headline: null,
+      consent: null,
     });
     const css = await instance.request('/brand.css');
     assert.equal(css.headers.get('content-type'), 'text/css; charset=utf-8');
@@ -644,7 +662,9 @@ describe('loadConfig', () => {
     assert.throws(() => loadConfig({ FIELDKIT_FORMS: forms }), /FIELDKIT_RUNTIME_URL/);
     const loaded = loadConfig({ ...env, FIELDKIT_FORMS: forms });
     assert.deepEqual(loaded.forms, []);
-    assert.deepEqual(loaded.catalogues, [{ project: 'retail', webhook: null, layout: 'pages' }]);
+    assert.deepEqual(loaded.catalogues, [
+      { project: 'retail', webhook: null, layout: 'pages', closed: null, embed: [] },
+    ]);
     assert.throws(
       () => loadConfig({ ...env, FIELDKIT_FORMS: '[{"catalogue":"retail","key":"loans"}]' }),
       /a catalogue lists its own forms/,
@@ -765,6 +785,8 @@ describe('a question asked only for some answers (DNK-102)', () => {
             source: { kind: 'file', path: 'status.json', contract: conditional },
             webhook: 'https://hooks.example.org/fieldkit',
             layout: 'questions',
+            closed: null,
+            embed: [],
           },
         ],
         webhookSecret: 'whsec',
@@ -787,3 +809,125 @@ describe('a question asked only for some answers (DNK-102)', () => {
     assert.deepEqual((JSON.parse(received[0] ?? '{}') as { answers: unknown }).answers, { status: 'retired' });
   });
 });
+
+describe('the portal on its own domain (DNK-99)', () => {
+  const request = (instance: ReturnType<typeof server>['instance'], path: string, headers: Record<string, string>) =>
+    instance.request(`http://portal.internal${path}`, { headers });
+
+  it('answers only on its own domains, with a plain "not found" elsewhere; health answers everywhere', async () => {
+    const { instance } = server(() => decided('approve'), { publicHosts: ['credit.bank.example'] });
+    const known = await request(instance, '/api/forms', { host: 'credit.bank.example' });
+    assert.equal(known.status, 200);
+    const other = await request(instance, '/api/forms', { host: 'other.example' });
+    assert.equal(other.status, 404);
+    assert.match(await other.text(), /There is no form at this address/);
+    assert.equal((await request(instance, '/api/health', { host: '10.0.0.4:8070' })).status, 200);
+    // A forwarded host counts only from a trusted proxy.
+    const forged = await request(instance, '/api/forms', {
+      host: 'other.example',
+      'x-forwarded-host': 'credit.bank.example',
+    });
+    assert.equal(forged.status, 404);
+  });
+
+  it('reads the domain from a trusted proxy', () => {
+    const headers = { host: 'fieldkit:8070', forwardedHost: 'credit.bank.example', forwardedProto: 'https' };
+    assert.deepEqual(publicAddress('http://fieldkit:8070/', headers, '10.0.0.2', ['10.0.0.2']), {
+      host: 'credit.bank.example',
+      origin: 'https://credit.bank.example',
+    });
+    assert.deepEqual(publicAddress('http://fieldkit:8070/', headers, '10.0.0.9', ['10.0.0.2']), {
+      host: 'fieldkit:8070',
+      origin: 'http://fieldkit:8070',
+    });
+  });
+
+  it('serves the headline and consent with the brand, a QR code of the direct link and the embed script', async () => {
+    const portal = {
+      headline: { en: 'Your loan in minutes', fr: 'Votre prêt en quelques minutes' },
+      consent: { en: 'I agree.', fr: 'J’accepte.' },
+    };
+    const { instance } = server(() => decided('approve'), { portal });
+    const brand = (await (await instance.request('/api/brand')).json()) as Record<string, unknown>;
+    assert.deepEqual({ headline: brand.headline, consent: brand.consent }, portal);
+
+    const qr = await request(instance, '/api/forms/salary-loan/qr.svg', { host: 'credit.bank.example' });
+    assert.equal(qr.headers.get('content-type'), 'image/svg+xml');
+    assert.match(await qr.text(), /^<svg/);
+    assert.equal((await instance.request('/api/forms/other/qr.svg')).status, 404);
+
+    const script = await instance.request('/embed.js');
+    assert.equal(script.headers.get('content-type'), 'text/javascript; charset=utf-8');
+    assert.match(await script.text(), /fieldkit:height/);
+  });
+
+  it('shows a closing message for a closed form and takes no more answers', async () => {
+    const closed = { en: 'Closed for the season.', fr: 'Fermé pour la saison.' };
+    const { instance } = server(() => decided('approve'), {
+      forms: [{ ...config.forms[0], closed } as Config['forms'][number]],
+    });
+    const listed = (await (await instance.request('/api/forms')).json()) as { forms: { closed: boolean }[] };
+    assert.equal(listed.forms[0]?.closed, true);
+    const served = (await (await instance.request('/api/forms/salary-loan/contract')).json()) as { closed: unknown };
+    assert.deepEqual(served.closed, closed);
+    const sent = await submit(instance, { answers: { income: 450000, months: 24 } });
+    assert.equal(sent.status, 410);
+  });
+
+  it('lets only the sites listed for a form show it in an iframe', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'fieldkit-embed-'));
+    writeFileSync(join(folder, 'index.html'), '<!doctype html><title>Fieldkit</title>');
+    const { instance } = server(() => decided('approve'), {
+      webDir: folder,
+      forms: [{ ...config.forms[0], embed: ['https://www.bank.example'] } as Config['forms'][number]],
+    });
+    const embedded = await instance.request('/f/salary-loan');
+    assert.equal(embedded.headers.get('x-frame-options'), null);
+    assert.equal(embedded.headers.get('content-security-policy'), contentSecurityPolicy(['https://www.bank.example']));
+    assert.match(
+      embedded.headers.get('content-security-policy') ?? '',
+      /frame-ancestors https:\/\/www\.bank\.example;/,
+    );
+    const home = await instance.request('/');
+    assert.equal(home.headers.get('x-frame-options'), 'DENY');
+    assert.equal(home.headers.get('content-security-policy'), CONTENT_SECURITY_POLICY);
+  });
+
+  it('reads the portal, its domains, and a form closed or embedded, naming a wrong setting', () => {
+    const base = { FIELDKIT_FORMS: '[{"key":"contact","file":"' + contactFile() + '"}]' };
+    const loaded = loadConfig({
+      ...base,
+      FIELDKIT_PORTAL: '{"headline":{"en":"Loans","fr":"Prêts"},"consent":"Oui"}',
+      FIELDKIT_PUBLIC_HOSTS: 'Credit.Bank.example, credit.bank.example:8443',
+    });
+    assert.deepEqual(loaded.portal, { headline: { en: 'Loans', fr: 'Prêts' }, consent: { en: 'Oui', fr: 'Oui' } });
+    assert.deepEqual(loaded.publicHosts, ['credit.bank.example', 'credit.bank.example:8443']);
+    const [contact] = loaded.forms;
+    assert.ok(contact);
+    assert.equal(contact.closed, null);
+    assert.deepEqual(contact.embed, []);
+
+    const closed = loadConfig({
+      FIELDKIT_FORMS: `[{"key":"contact","file":"${contactFile()}","closed":true,"embed":["https://www.bank.example"]}]`,
+    });
+    const [shut] = closed.forms;
+    assert.ok(shut);
+    assert.equal(shut.closed?.en, 'This form is closed and no longer takes answers.');
+    assert.deepEqual(shut.embed, ['https://www.bank.example']);
+
+    assert.throws(() => loadConfig({ ...base, FIELDKIT_PUBLIC_HOSTS: 'bank example' }), /FIELDKIT_PUBLIC_HOSTS/);
+    assert.throws(() => loadConfig({ ...base, FIELDKIT_PORTAL: '{"headline":3}' }), /FIELDKIT_PORTAL\.headline/);
+    assert.throws(
+      () =>
+        loadConfig({ FIELDKIT_FORMS: `[{"key":"contact","file":"${contactFile()}","embed":["http://x.example"]}]` }),
+      /\.embed: a list of https origins/,
+    );
+  });
+});
+
+function contactFile(): string {
+  const folder = mkdtempSync(join(tmpdir(), 'fieldkit-contact-'));
+  const file = join(folder, 'contact.json');
+  writeFileSync(file, JSON.stringify(contactContract));
+  return file;
+}

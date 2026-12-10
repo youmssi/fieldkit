@@ -7,6 +7,8 @@ export interface FormSummary {
   title: Texts;
   /** Its entry in the organisation's portal, as published; `null` when none places it. */
   catalogue: Catalogue | null;
+  /** Whether the form is closed: its page shows the closing message instead of the questions. */
+  closed: boolean;
 }
 
 export interface Decided {
@@ -28,6 +30,7 @@ export type Submitted =
   | Received
   | { kind: 'invalid'; problems: Problem[] }
   | { kind: 'limited'; retryAfter: number }
+  | { kind: 'closed' }
   | { kind: 'unavailable' };
 
 export async function forms(): Promise<FormSummary[]> {
@@ -46,6 +49,8 @@ export interface Served {
   decides: boolean;
   /** How the form asks: one question per screen, or pages of questions. Chosen by the form's owner. */
   layout: Layout;
+  /** The closing message of a closed form; `null` while it takes answers. */
+  closed: Texts | null;
 }
 
 export async function contract(key: string): Promise<Served> {
@@ -75,6 +80,9 @@ export async function submit(key: string, answers: Answers, website: string): Pr
   if (response.status === 422) {
     const body = (await response.json()) as { problems?: Problem[] };
     return { kind: 'invalid', problems: body.problems ?? [] };
+  }
+  if (response.status === 410) {
+    return { kind: 'closed' };
   }
   if (response.status === 429) {
     return { kind: 'limited', retryAfter: Number(response.headers.get('retry-after')) || 60 };

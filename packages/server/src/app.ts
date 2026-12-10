@@ -23,6 +23,7 @@ import type { Config, FormSetting } from './config.ts';
 import { clientAddress, limiter, referenceCode } from './limits.ts';
 import { checkContract } from './contract-check.ts';
 import { servePage } from './page.ts';
+import { EMBED_SCRIPT, NOT_FOUND_PAGE, publicAddress, qrSvg } from './portal.ts';
 import { RuntimeRefused, RuntimeUnavailable, type Runtime } from './runtime.ts';
 import type { Webhooks } from './webhooks.ts';
 
@@ -115,7 +116,14 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
           continue;
         }
         taken.add(key);
-        listed.push({ key, source, webhook: catalogue.webhook, layout: catalogue.layout });
+        listed.push({
+          key,
+          source,
+          webhook: catalogue.webhook,
+          layout: catalogue.layout,
+          closed: catalogue.closed,
+          embed: catalogue.embed,
+        });
       }
     }
     return listed;
@@ -134,7 +142,32 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
     context.header('Referrer-Policy', 'no-referrer');
   });
 
+  const addressOf = (context: Context) =>
+    publicAddress(
+      context.req.url,
+      {
+        host: context.req.header('host'),
+        forwardedHost: context.req.header('x-forwarded-host'),
+        forwardedProto: context.req.header('x-forwarded-proto'),
+      },
+      remote(context),
+      config.trustedProxies,
+    );
+
   server.get('/api/health', (context) => context.json({ status: 'ok' }));
+
+  // The portal answers only on its own domains; health checks come from inside, by address.
+  server.use(async (context, next) => {
+    if (config.publicHosts.length > 0 && !config.publicHosts.includes(addressOf(context).host)) {
+      return context.html(NOT_FOUND_PAGE, 404);
+    }
+    await next();
+  });
+
+  server.get('/embed.js', (context) => {
+    context.header('Cache-Control', 'public, max-age=300');
+    return context.body(EMBED_SCRIPT, 200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+  });
 
   // The organisation's brand: its name, logo and appearance for the page, and the theme
   // variables it replaces. Read on every page load, so a short cache keeps a change quick.
@@ -143,6 +176,8 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
       name: config.brand.name,
       logo: config.logo === null ? null : '/brand/logo',
       appearance: config.brand.appearance,
+      headline: config.portal.headline,
+      consent: config.portal.consent,
     }),
   );
   const css = brandCss(config.brand);
@@ -182,7 +217,7 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
         const hints = isObject(contract['x-donka']) ? contract['x-donka'] : {};
         const form = isObject(hints.form) ? hints.form : {};
         const title = isObject(form.title) ? form.title : { en: setting.key, fr: setting.key };
-        listed.push({ key: setting.key, title, catalogue: catalogueOf(contract) });
+        listed.push({ key: setting.key, title, catalogue: catalogueOf(contract), closed: setting.closed !== null });
       } catch (error) {
         log.warn('form unavailable', { form: setting.key, error: String(error) });
       }
@@ -199,11 +234,28 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
       const { contract } = await contractFor(setting);
       // A Donka release decides, and its page leaves out identifying fields as the server does.
       const donka = setting.source.kind === 'donka';
-      return context.json({ contract, selfService: donka, decides: donka, layout: setting.layout });
+      return context.json({
+        contract,
+        selfService: donka,
+        decides: donka,
+        layout: setting.layout,
+        closed: setting.closed,
+      });
     } catch (error) {
       log.warn('contract unavailable', { form: setting.key, error: String(error) });
       return context.json({ error: 'unavailable' }, 503);
     }
+  });
+
+  // The form's direct link as a QR code, on the domain the request names.
+  server.get('/api/forms/:key/qr.svg', async (context) => {
+    const setting = await find(context.req.param('key'));
+    if (!setting) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    const link = `${addressOf(context).origin}/f/${setting.key}`;
+    context.header('Cache-Control', 'public, max-age=300');
+    return context.body(await qrSvg(link), 200, { 'Content-Type': 'image/svg+xml' });
   });
 
   server.post(
@@ -213,6 +265,9 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
       const setting = await find(context.req.param('key'));
       if (!setting) {
         return context.json({ error: 'not_found' }, 404);
+      }
+      if (setting.closed !== null) {
+        return context.json({ error: 'closed' }, 410);
       }
       const wait = budget.take(
         clientAddress(remote(context), context.req.header('x-forwarded-for'), config.trustedProxies),
@@ -302,7 +357,11 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
   );
 
   if (config.webDir !== null) {
-    servePage(server, config.webDir);
+    // A form's own page may be shown in an iframe by the sites listed for it, and only there.
+    servePage(server, config.webDir, async (path) => {
+      const match = /^\/f\/([a-z0-9-]+)\/?$/.exec(path);
+      return match?.[1] === undefined ? [] : ((await find(match[1]))?.embed ?? []);
+    });
   }
 
   server.onError((error, context) => {

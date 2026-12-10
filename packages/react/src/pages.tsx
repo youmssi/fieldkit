@@ -24,20 +24,25 @@ export interface LayoutProps {
   model: ContractModel;
   locale: Locale;
   decides: boolean;
+  startAt?: string | undefined;
+  review?: boolean;
 }
 
 /**
  * Pages of questions, one step of the contract each. Each page is a TanStack form group: it
  * validates its own questions against the contract before the next page opens.
  */
-export function Pages({ model, locale, decides }: LayoutProps) {
+export function Pages({ model, locale, decides, startAt, review = false }: LayoutProps) {
   const { tanstack, form } = model;
   const words = MESSAGES[locale];
   // A page shows only the questions the answers so far call for (DNK-102); a page with none is passed over.
   const values = useSelector(tanstack.store, (state) => state.values);
   const shown = model.askedIn(values);
   const pages = form.steps.flatMap((item, index) => (item.fields.some((path) => shown.has(path)) ? [index] : []));
-  const [step, setStep] = useState(() => pages[0] ?? 0);
+  const [step, setStep] = useState(() => {
+    const wanted = startAt === undefined ? undefined : model.stepOf.get(startAt);
+    return wanted !== undefined && pages.includes(wanted) ? wanted : (pages[0] ?? 0);
+  });
   const heading = useRef<HTMLHeadingElement>(null);
   const moved = useRef(false);
   const pending = useRef<string | null>(null);
@@ -161,7 +166,7 @@ export function Pages({ model, locale, decides }: LayoutProps) {
               <span />
             )}
             <Button type="submit" size="lg" className="h-12 text-base">
-              {last ? (decides ? words.submit : words.send) : words.next}
+              {last ? (review ? words.review : decides ? words.submit : words.send) : words.next}
             </Button>
           </div>
         </form>

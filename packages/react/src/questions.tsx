@@ -29,7 +29,7 @@ import type { LayoutProps } from './pages.tsx';
  * on, optional questions can be skipped. Moving forward runs the contract's check of the question
  * on screen; the form resumes at the first question still unanswered.
  */
-export function Questions({ model, locale, decides }: LayoutProps) {
+export function Questions({ model, locale, decides, startAt, review = false }: LayoutProps) {
   const { tanstack, form } = model;
   const words = MESSAGES[locale];
   const fields = new Map(form.fields.map((field) => [field.path, field]));
@@ -38,7 +38,11 @@ export function Questions({ model, locale, decides }: LayoutProps) {
   const shown = model.askedIn(values);
   const order = model.order.filter((path) => shown.has(path));
   const [item, setItem] = useState(
-    () => order.find((path) => tanstack.getFieldValue(model.nameOf(path)) === undefined) ?? order.at(-1) ?? '',
+    () =>
+      (startAt !== undefined && order.includes(startAt) ? startAt : undefined) ??
+      order.find((path) => tanstack.getFieldValue(model.nameOf(path)) === undefined) ??
+      order.at(-1) ??
+      '',
   );
   const [pending, setPending] = useState<string | null>(null);
   const index = order.indexOf(item);
@@ -124,7 +128,7 @@ export function Questions({ model, locale, decides }: LayoutProps) {
           {words.next}
         </QuestionnaireNext>
         <QuestionnaireSubmit size="lg" className="h-12 text-base">
-          {decides ? words.submit : words.send}
+          {review ? words.review : decides ? words.submit : words.send}
         </QuestionnaireSubmit>
       </QuestionnaireActions>
     </Questionnaire>

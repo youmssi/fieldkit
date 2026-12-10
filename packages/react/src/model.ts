@@ -128,6 +128,15 @@ export function choicesOf(field: FormField, locale: Locale): Choice[] {
     : field.options.map((option) => ({ value: option.value, label: text(option.label, locale) }));
 }
 
+/** An answer as the respondent reads it back: the choice's label, yes or no, or what was typed. */
+export function answerText(field: FormField, value: Answer, locale: Locale): string {
+  const choice = choicesOf(field, locale).find((item) => item.value === value);
+  if (choice) {
+    return choice.label;
+  }
+  return typeof value === 'number' ? value.toLocaleString(locale === 'fr' ? 'fr-FR' : 'en-GB') : String(value);
+}
+
 /** The input a typed answer uses, so a phone shows the right keypad and a browser can fill it in. */
 export function inputOf(field: FormField) {
   const numeric = field.type === 'number' || field.type === 'integer';
