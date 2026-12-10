@@ -1,2 +1,7 @@
 packages:
   - 'packages/*'
+overrides:
+  # exceljs pins unzipper ^0.10.11, which Zip Slips (GHSA-2756-j7rr-9464); the fix is 0.12.4.
+  # fieldkit-server reads uploaded XLSForm workbooks (DNK-72), so it takes the patched release,
+  # as Studio does.
+  'exceljs>unzipper': 0.12.5

@@ -7,14 +7,19 @@
 import {
   catalogueOf,
   check,
+  contractOf,
   ContractError,
+  draftFromXlsForm,
   present,
   presentation,
   readContract,
   selfService,
   toRequest,
+  xlsFormOf,
   type Answers,
 } from '@donka/fieldkit-core';
+import { randomBytes } from 'node:crypto';
+
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 
@@ -29,6 +34,7 @@ import { RuntimeRefused, RuntimeUnavailable, type Runtime } from './runtime.ts';
 import { responsesCsv } from './csv.ts';
 import { DraftRefused, FORM_KEY, KeyTaken, type ResponseFilter, type Store } from './stored.ts';
 import type { Webhooks } from './webhooks.ts';
+import { readXlsForm, WorkbookRefused, writeXlsForm, XLSX_MAX_BYTES } from './xlsx.ts';
 
 export interface Log {
   warn(message: string, fields?: Record<string, unknown>): void;
@@ -305,6 +311,78 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
     }
   });
 
+  // XLSForm (DNK-72): a KoboToolbox or ODK workbook becomes a draft; a form goes out as one.
+  const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+  /** A key like the editor draws for a new form. */
+  function randomKey(): string {
+    return `form-${randomBytes(4).toString('hex').slice(0, 6)}`;
+  }
+
+  async function workbook(contract: unknown, key: string): Promise<Response> {
+    const { form, unsupported } = xlsFormOf(contract, key);
+    const bytes = await writeXlsForm(form, unsupported);
+    return new Response(bytes, {
+      headers: {
+        'Content-Type': XLSX,
+        'Content-Disposition': `attachment; filename="${key}.xlsx"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  server.post(
+    '/api/workspaces/:workspace/forms/import',
+    bodyLimit({ maxSize: XLSX_MAX_BYTES, onError: (context) => context.json({ error: 'too_large' }, 413) }),
+    async (context) => {
+      const member = await editor(context);
+      if (member instanceof Response) {
+        return member;
+      }
+      let imported;
+      try {
+        imported = draftFromXlsForm(await readXlsForm(new Uint8Array(await context.req.arrayBuffer())));
+      } catch (error) {
+        if (error instanceof WorkbookRefused) {
+          return context.json({ error: error.message }, error.message === 'too_large' ? 413 : 422);
+        }
+        throw error;
+      }
+      const contract = contractOf(imported.draft);
+      // The form's id names it when it can; another key is drawn when it cannot or is taken.
+      const wanted = (imported.formId ?? '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      const keys = [FORM_KEY.test(wanted) ? wanted : null, randomKey(), randomKey()].filter(
+        (key): key is string => key !== null,
+      );
+      for (const key of keys) {
+        if (await reserved(key)) {
+          continue;
+        }
+        try {
+          const form = await member.store.create(member.workspace, member.user, key, contract);
+          return context.json({ form, unsupported: imported.unsupported }, 201);
+        } catch (error) {
+          if (!(error instanceof KeyTaken)) {
+            return refused(context, error);
+          }
+        }
+      }
+      return context.json({ error: 'key_taken' }, 409);
+    },
+  );
+
+  server.get('/api/workspaces/:workspace/forms/:id/xlsform', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const form = await member.store.get(member.workspace, context.req.param('id'));
+    return form === null ? context.json({ error: 'not_found' }, 404) : workbook(form.contract, form.key);
+  });
+
   server.get('/api/workspaces/:workspace/forms/:id', async (context) => {
     const member = await editor(context);
     if (member instanceof Response) {
@@ -559,6 +637,22 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
       log.warn('contract unavailable', { form: setting.key, error: String(error) });
       return context.json({ error: 'unavailable' }, 503);
     }
+  });
+
+  // Any form served here as an XLSForm, a Donka release's included, for KoboToolbox or ODK.
+  server.get('/api/forms/:key/xlsform', async (context) => {
+    const setting = await find(context.req.param('key'));
+    if (!setting) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    let contract;
+    try {
+      ({ contract } = await contractFor(setting));
+    } catch (error) {
+      log.warn('contract unavailable', { form: setting.key, error: String(error) });
+      return context.json({ error: 'unavailable' }, 503);
+    }
+    return workbook(contract, setting.key);
   });
 
   // The form's direct link as a QR code, on the domain the request names.

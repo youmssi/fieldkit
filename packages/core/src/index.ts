@@ -37,3 +37,5 @@ export {
   LIGHT_TEXT,
   textOn,
 } from './colour.ts';
+export { draftFromXlsForm, xlsFormOf } from './xlsform.ts';
+export type { Sheet, Unsupported, XlsForm } from './xlsform.ts';
