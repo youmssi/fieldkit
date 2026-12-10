@@ -281,7 +281,8 @@ export function App() {
   async function send(opened: Opened, answers: Answers) {
     setNotice(null);
     const key = opened.summary.key;
-    const sent = await submit(key, answers, honeypot.current?.value ?? '');
+    // The questions open only once the consent is ticked (Intro).
+    const sent = await submit(key, answers, honeypot.current?.value ?? '', identity.consent !== null);
     if (sent.kind === 'decided') {
       write(`fieldkit:answers:${key}`, null);
       setScreen({ kind: 'result', result: sent });

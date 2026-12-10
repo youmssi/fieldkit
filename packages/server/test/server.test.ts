@@ -394,7 +394,11 @@ const contactContract = {
 };
 
 describe('a form from a file, with a webhook', () => {
-  function standalone(receive: (request: Request) => Response | Promise<Response>, delaysMs = [0]) {
+  function standalone(
+    receive: (request: Request) => Response | Promise<Response>,
+    delaysMs = [0],
+    consent: Config['portal']['consent'] = null,
+  ) {
     const received: { body: string; signature: string | null }[] = [];
     const logged: { message: string; fields?: Record<string, unknown> }[] = [];
     const log = {
@@ -422,6 +426,7 @@ describe('a form from a file, with a webhook', () => {
           },
         ],
         webhookSecret: 'whsec',
+        portal: { headline: null, consent },
       },
       runtime: null,
       webhooks: delivery,
@@ -431,13 +436,33 @@ describe('a form from a file, with a webhook', () => {
     return { instance, received, logged, delivery };
   }
 
-  async function send(instance: ReturnType<typeof standalone>['instance'], answers: Record<string, unknown>) {
+  async function send(
+    instance: ReturnType<typeof standalone>['instance'],
+    answers: Record<string, unknown>,
+    consent?: boolean,
+  ) {
     return instance.request('/api/forms/contact/submissions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ answers }),
+      body: JSON.stringify({ answers, consent }),
     });
   }
+
+  it('takes answers only with the consent the portal asks, and passes on when and to what words', async () => {
+    const words = { en: 'I agree.', fr: 'J’accepte.' };
+    const { instance, received, delivery } = standalone(() => new Response('', { status: 204 }), [0], words);
+    const refused = await send(instance, { name: 'Awa', email: 'awa@example.org' });
+    assert.equal(refused.status, 400);
+    assert.deepEqual(await refused.json(), { error: 'consent_required' });
+    assert.equal((await send(instance, { name: 'Awa', email: 'awa@example.org' }, false)).status, 400);
+
+    assert.equal((await send(instance, { name: 'Awa', email: 'awa@example.org' }, true)).status, 200);
+    await delivery.settled();
+    assert.equal(received.length, 1);
+    const sent = JSON.parse(received[0]?.body ?? '{}') as { consent: { at: string; text: unknown } };
+    assert.deepEqual(sent.consent.text, words);
+    assert.ok(!Number.isNaN(Date.parse(sent.consent.at)));
+  });
 
   it('serves the form with no Runtime, asks every field, and answers with a reference only', async () => {
     const { instance, received, delivery } = standalone(() => new Response('', { status: 204 }));
@@ -466,6 +491,7 @@ describe('a form from a file, with a webhook', () => {
     assert.equal(sent.reference, body.reference);
     assert.equal(sent.outcome, null);
     assert.deepEqual(sent.answers, { name: 'Awa', email: 'awa@example.org' });
+    assert.equal(sent.consent, null);
     const [only] = received;
     assert.ok(only);
     assert.equal(only.signature, signature('whsec', only.body, 1_700_000_000));

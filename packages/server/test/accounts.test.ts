@@ -604,6 +604,8 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
 
     const opened = await owner.call(`${forms_}/${id}/responses/${rows[1]?.id ?? ''}`);
     assert.deepEqual(opened.json.answers, { [comment.key]: 'Très "bien"' });
+    // This portal asks no consent, so none is recorded.
+    assert.equal(opened.json.consent, null);
 
     // The export: UTF-8 with a mark, a header, formulas neutralised, quotes doubled.
     const exported = await server.request(`${ORIGIN}${forms_}/${id}/responses.csv`, {

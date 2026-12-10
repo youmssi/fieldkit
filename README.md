@@ -210,8 +210,10 @@ cap before the workbook is read, whatever sizes the archive claims.
 ### Webhooks
 
 Each submission to a form with a webhook is posted there as JSON:
-`{ form, reference, submittedAt, answers, outcome }`, with `answers` nested as the contract
-describes them and `outcome` `null` for a form without a decision. The header
+`{ form, reference, submittedAt, answers, outcome, consent }`, with `answers` nested as the contract
+describes them, `outcome` `null` for a form without a decision, and `consent` the words the
+respondent accepted and when (`{ at, text: { en, fr } }`), or `null` when `FIELDKIT_PORTAL` asks
+none. A submission without the consent the portal asks is refused (`400 consent_required`). The header
 `Fieldkit-Signature: t=<unix seconds>,v1=<hex>` carries an HMAC-SHA256 of `<t>.<body>` keyed with
 `FIELDKIT_WEBHOOK_SECRET`; recompute it and refuse a `t` older than a few minutes. A delivery that
 fails is retried after each wait of `FIELDKIT_WEBHOOK_RETRY_SECONDS`, every attempt is logged, and
