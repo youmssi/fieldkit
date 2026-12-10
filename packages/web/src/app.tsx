@@ -1,0 +1,762 @@
+import {
+  asked,
+  colourCss,
+  colourOf,
+  endingOf,
+  readContract,
+  selfService,
+  text,
+  type Answers,
+  type Ending,
+  type Form,
+  type Locale,
+  type Texts,
+} from '@donka/fieldkit-core';
+import { answerText, ContractForm, type Layout } from '@donka/fieldkit-react';
+import { Alert, AlertDescription } from '@donka/fieldkit-ui/components/alert';
+import { Badge } from '@donka/fieldkit-ui/components/badge';
+import { Button } from '@donka/fieldkit-ui/components/button';
+import { Card, CardContent } from '@donka/fieldkit-ui/components/card';
+import { Checkbox } from '@donka/fieldkit-ui/components/checkbox';
+import { Label } from '@donka/fieldkit-ui/components/label';
+import { useEffect, useRef, useState } from 'react';
+
+import { contract, forms, submit, type Decided, type FormSummary } from './api.ts';
+import { sections } from './catalogue.ts';
+import { applyAppearance, brand, FIELDKIT, type BrandSummary } from './brand.ts';
+import { embedded, pathOf, reportHeight, routeOf, type Route } from './route.ts';
+
+const WORDS = {
+  en: {
+    choose: 'Choose a form',
+    minutes: (count: number) => `About ${String(count)} min`,
+    others: 'Others',
+    loading: 'Loading…',
+    unavailable: 'This service is unavailable for the moment. Your answers are kept; try again shortly.',
+    retry: 'Try again',
+    limited: (seconds: number) => `Too many attempts. Try again in ${String(seconds)} seconds.`,
+    invalid: 'Some answers changed meaning since the form opened. Check them and send again.',
+    closedNow: 'This form closed while you were answering. Your answers were not sent.',
+    reference: 'Your reference',
+    keep: 'Keep it to follow up on your request.',
+    documents: 'Documents to prepare',
+    thanks: 'Thank you, your answers were sent.',
+    again: 'Back to the forms',
+    outcome: { favourable: 'Likely eligible', review: 'To be reviewed', unfavourable: 'Not eligible on these answers' },
+    language: 'Français',
+    website: 'Website',
+    asked: 'What we will ask',
+    ifApplicable: 'if it applies to you',
+    notAsked: 'What we do not ask here',
+    start: 'Start',
+    agree: 'I agree',
+    share: 'Share this form',
+    link: 'Direct link',
+    qr: (title: string) => `QR code for ${title}`,
+    notFound: 'There is no form at this address.',
+    allForms: 'See all forms',
+    check: 'Check your answers',
+    checkHint: 'Change an answer if needed, then send.',
+    change: 'Change',
+    changeLabel: (label: string) => `Change: ${label}`,
+    notAnswered: 'Not answered',
+    submit: 'See my result',
+    send: 'Send',
+  },
+  fr: {
+    choose: 'Choisissez un formulaire',
+    minutes: (count: number) => `Environ ${String(count)} min`,
+    others: 'Autres',
+    loading: 'Chargement…',
+    unavailable: 'Ce service est momentanément indisponible. Vos réponses sont conservées ; réessayez dans un instant.',
+    retry: 'Réessayer',
+    limited: (seconds: number) => `Trop de tentatives. Réessayez dans ${String(seconds)} secondes.`,
+    invalid: 'Certaines réponses ne sont plus valables depuis l’ouverture du formulaire. Vérifiez-les et renvoyez.',
+    closedNow: 'Ce formulaire a fermé pendant que vous répondiez. Vos réponses n’ont pas été envoyées.',
+    reference: 'Votre référence',
+    keep: 'Conservez-la pour suivre votre demande.',
+    documents: 'Pièces à préparer',
+    thanks: 'Merci, vos réponses ont été envoyées.',
+    again: 'Retour aux formulaires',
+    outcome: { favourable: 'Éligible a priori', review: 'À étudier', unfavourable: 'Non éligible sur ces réponses' },
+    language: 'English',
+    website: 'Site web',
+    asked: 'Ce que nous vous demanderons',
+    ifApplicable: 'si cela vous concerne',
+    notAsked: 'Ce que nous ne demandons pas ici',
+    start: 'Commencer',
+    agree: 'J’accepte',
+    share: 'Partager ce formulaire',
+    link: 'Lien direct',
+    qr: (title: string) => `QR code de ${title}`,
+    notFound: 'Il n’y a pas de formulaire à cette adresse.',
+    allForms: 'Voir tous les formulaires',
+    check: 'Vérifiez vos réponses',
+    checkHint: 'Modifiez une réponse si besoin, puis envoyez.',
+    change: 'Modifier',
+    changeLabel: (label: string) => `Modifier : ${label}`,
+    notAnswered: 'Sans réponse',
+    submit: 'Voir mon résultat',
+    send: 'Envoyer',
+  },
+} as const;
+
+function initialLocale(): Locale {
+  const saved = read('fieldkit:locale');
+  if (saved === 'en' || saved === 'fr') {
+    return saved;
+  }
+  return navigator.language.toLowerCase().startsWith('en') ? 'en' : 'fr';
+}
+
+// Storage can be missing or refused (private browsing): answers then simply are not kept.
+function read(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function write(key: string, value: string | null): void {
+  try {
+    if (value === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, value);
+    }
+  } catch {
+    // Not kept; the form still works.
+  }
+}
+
+function savedAnswers(key: string): Answers {
+  try {
+    const parsed: unknown = JSON.parse(read(`fieldkit:answers:${key}`) ?? '{}');
+    return typeof parsed === 'object' && parsed !== null ? (parsed as Answers) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** A form as its page shows it: what the contract asks, and what the page leaves out. */
+interface Opened {
+  summary: FormSummary;
+  form: Form;
+  /** Labels of the identifying fields a self-service page never asks for. */
+  leftOut: Texts[];
+  decides: boolean;
+  layout: Layout;
+  closed: Texts | null;
+  /** The form's own ending, shown when the answers are received. */
+  ending: Ending | null;
+}
+
+type Screen =
+  | { kind: 'loading' }
+  | { kind: 'choose'; list: FormSummary[] }
+  | { kind: 'intro'; opened: Opened }
+  | { kind: 'form'; opened: Opened; startAt?: string }
+  | { kind: 'review'; opened: Opened; answers: Answers }
+  | { kind: 'result'; result: Decided }
+  | { kind: 'received'; reference: string; ending: Ending | null }
+  | { kind: 'not-found' }
+  | { kind: 'unavailable' };
+
+export function App() {
+  const [locale, setLocale] = useState<Locale>(initialLocale);
+  const [screen, setScreen] = useState<Screen>({ kind: 'loading' });
+  /** The open form's own colour (`x-donka.form.theme.primary`), over the page's brand. */
+  const [colour, setColour] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (colour === null) {
+      return undefined;
+    }
+    const style = document.createElement('style');
+    style.id = 'fieldkit-form-theme';
+    style.textContent = colourCss(colour);
+    document.head.append(style);
+    return () => {
+      style.remove();
+    };
+  }, [colour]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [identity, setIdentity] = useState<BrandSummary>(FIELDKIT);
+  const honeypot = useRef<HTMLInputElement>(null);
+  const page = useRef<HTMLElement>(null);
+  const inFrame = embedded(window.location.search);
+  const words = WORDS[locale];
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    document.title = text(identity.name, locale);
+    write('fieldkit:locale', locale);
+  }, [locale, identity]);
+
+  useEffect(() => applyAppearance(identity.appearance), [identity.appearance]);
+
+  useEffect(() => {
+    // Once, when the page opens.
+    void brand().then(setIdentity);
+  }, []);
+
+  useEffect(() => {
+    if (!inFrame || page.current === null || window.parent === window) {
+      return undefined;
+    }
+    return reportHeight(window.parent, page.current);
+  }, [inFrame]);
+
+  async function open(summary: FormSummary) {
+    setScreen({ kind: 'loading' });
+    try {
+      const served = await contract(summary.key);
+      const full = readContract(served.contract);
+      const form = served.selfService ? selfService(full) : full;
+      const kept = new Set(form.fields.map((field) => field.path));
+      const opened: Opened = {
+        summary,
+        form,
+        leftOut: full.fields.filter((field) => !kept.has(field.path)).map((field) => field.label),
+        decides: served.decides,
+        layout: served.layout,
+        closed: served.closed,
+        ending: endingOf(served.contract),
+      };
+      setColour(colourOf(served.contract));
+      setScreen({ kind: 'intro', opened });
+    } catch {
+      setScreen({ kind: 'unavailable' });
+    }
+  }
+
+  async function show(route: Route) {
+    setNotice(null);
+    setColour(null);
+    setScreen({ kind: 'loading' });
+    try {
+      const list = await forms();
+      if (route.kind === 'form') {
+        const found = list.find((summary) => summary.key === route.key);
+        if (found) {
+          await open(found);
+        } else {
+          setScreen({ kind: 'not-found' });
+        }
+        return;
+      }
+      const only = list.length === 1 ? list[0] : undefined;
+      if (only) {
+        // A portal with a single form opens it at its own address.
+        window.history.replaceState(null, '', pathOf({ kind: 'form', key: only.key }) + window.location.search);
+        await open(only);
+      } else {
+        setScreen({ kind: 'choose', list });
+      }
+    } catch {
+      setScreen({ kind: 'unavailable' });
+    }
+  }
+
+  function go(route: Route) {
+    window.history.pushState(null, '', pathOf(route) + (inFrame ? '?embed' : ''));
+    void show(route);
+  }
+
+  useEffect(() => {
+    // Once, when the page opens; then on each move back or forward in the browser.
+    void show(routeOf(window.location.pathname));
+    const back = () => void show(routeOf(window.location.pathname));
+    window.addEventListener('popstate', back);
+    return () => {
+      window.removeEventListener('popstate', back);
+    };
+  }, []);
+
+  async function send(opened: Opened, answers: Answers) {
+    setNotice(null);
+    const key = opened.summary.key;
+    const sent = await submit(key, answers, honeypot.current?.value ?? '');
+    if (sent.kind === 'decided') {
+      write(`fieldkit:answers:${key}`, null);
+      setScreen({ kind: 'result', result: sent });
+    } else if (sent.kind === 'received') {
+      write(`fieldkit:answers:${key}`, null);
+      setScreen({ kind: 'received', reference: sent.reference, ending: opened.ending });
+    } else if (sent.kind === 'limited') {
+      setNotice(words.limited(sent.retryAfter));
+    } else if (sent.kind === 'invalid') {
+      setNotice(words.invalid);
+      setScreen({ kind: 'form', opened });
+    } else if (sent.kind === 'closed') {
+      setNotice(words.closedNow);
+    } else {
+      setNotice(words.unavailable);
+    }
+  }
+
+  return (
+    <main
+      ref={page}
+      className={`mx-auto flex w-full max-w-2xl flex-col gap-8 px-4 ${inFrame ? 'py-4' : 'min-h-screen py-8 sm:py-12'}`}
+    >
+      <header className="flex items-center justify-between gap-4">
+        {inFrame ? (
+          <span />
+        ) : (
+          <div className="flex min-w-0 items-center gap-3">
+            {identity.logo ? <img src={identity.logo} alt="" className="h-9 w-auto max-w-40 object-contain" /> : null}
+            <span className="truncate text-base font-semibold">{text(identity.name, locale)}</span>
+          </div>
+        )}
+        <Button
+          type="button"
+          variant="link"
+          lang={locale === 'en' ? 'fr' : 'en'}
+          onClick={() => {
+            setLocale(locale === 'en' ? 'fr' : 'en');
+          }}
+        >
+          {words.language}
+        </Button>
+      </header>
+
+      {/* Hidden from people and assistive technology; only automated clients fill it in. */}
+      <div aria-hidden="true" className="absolute -left-[9999px] h-px w-px overflow-hidden">
+        <label>
+          {words.website}
+          <input ref={honeypot} name="website" tabIndex={-1} autoComplete="off" />
+        </label>
+      </div>
+
+      {notice ? (
+        <Alert role="status" className="border-warning">
+          <AlertDescription className="text-foreground">{notice}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {screen.kind === 'loading' ? <p className="text-muted-foreground">{words.loading}</p> : null}
+
+      {screen.kind === 'unavailable' ? (
+        <div className="flex flex-col items-start gap-4">
+          <p>{words.unavailable}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="lg"
+            className="h-12 text-base"
+            onClick={() => void show(routeOf(window.location.pathname))}
+          >
+            {words.retry}
+          </Button>
+        </div>
+      ) : null}
+
+      {screen.kind === 'not-found' ? (
+        <div className="flex flex-col items-start gap-4">
+          <h1 className="text-2xl font-semibold tracking-tight">{words.notFound}</h1>
+          <Button
+            type="button"
+            variant="outline"
+            size="lg"
+            className="h-12 text-base"
+            onClick={() => {
+              go({ kind: 'portal' });
+            }}
+          >
+            {words.allForms}
+          </Button>
+        </div>
+      ) : null}
+
+      {screen.kind === 'choose' ? (
+        <Portal
+          list={screen.list}
+          identity={identity}
+          locale={locale}
+          onOpen={(key) => {
+            go({ kind: 'form', key });
+          }}
+        />
+      ) : null}
+
+      {screen.kind === 'intro' ? (
+        <Intro
+          opened={screen.opened}
+          consent={identity.consent}
+          locale={locale}
+          shareable={!inFrame}
+          onStart={() => {
+            setScreen({ kind: 'form', opened: screen.opened });
+          }}
+        />
+      ) : null}
+
+      {screen.kind === 'form' ? (
+        <section className="flex flex-col gap-6">
+          <h1 className="text-sm font-medium uppercase tracking-wide text-muted-foreground">
+            {text(screen.opened.summary.title, locale)}
+          </h1>
+          <ContractForm
+            key={`${screen.opened.summary.key}/${screen.startAt ?? ''}`}
+            form={screen.opened.form}
+            locale={locale}
+            decides={screen.opened.decides}
+            layout={screen.opened.layout}
+            review
+            startAt={screen.startAt}
+            initialAnswers={savedAnswers(screen.opened.summary.key)}
+            onAnswersChange={(answers) => {
+              write(`fieldkit:answers:${screen.opened.summary.key}`, JSON.stringify(answers));
+            }}
+            onSubmit={(_request, answers) => {
+              setNotice(null);
+              setScreen({ kind: 'review', opened: screen.opened, answers });
+            }}
+          />
+        </section>
+      ) : null}
+
+      {screen.kind === 'review' ? (
+        <Review
+          opened={screen.opened}
+          answers={screen.answers}
+          locale={locale}
+          onChange={(path) => {
+            setScreen({ kind: 'form', opened: screen.opened, startAt: path });
+          }}
+          onSend={() => send(screen.opened, screen.answers)}
+        />
+      ) : null}
+
+      {screen.kind === 'result' ? (
+        <Result
+          result={screen.result}
+          locale={locale}
+          onAgain={() => {
+            go({ kind: 'portal' });
+          }}
+        />
+      ) : null}
+
+      {screen.kind === 'received' ? (
+        <Received
+          reference={screen.reference}
+          ending={screen.ending}
+          locale={locale}
+          onAgain={() => {
+            go({ kind: 'portal' });
+          }}
+        />
+      ) : null}
+    </main>
+  );
+}
+
+/** The organisation's portal: its headline, then a card per form, grouped by section. */
+function Portal({
+  list,
+  identity,
+  locale,
+  onOpen,
+}: {
+  list: FormSummary[];
+  identity: BrandSummary;
+  locale: Locale;
+  onOpen: (key: string) => void;
+}) {
+  const words = WORDS[locale];
+  return (
+    <section className="flex flex-col gap-4">
+      <h1 className="text-2xl font-semibold tracking-tight">
+        {identity.headline ? text(identity.headline, locale) : words.choose}
+      </h1>
+      {sections(list).map((section, _, all) => (
+        <div key={section.title ? `${section.title.en}/${section.title.fr}` : ''} className="flex flex-col gap-3">
+          {/* Forms no catalogue places are named apart only when there are sections. */}
+          {section.title || all.length > 1 ? (
+            <h2 className="text-sm font-medium tracking-wide text-muted-foreground uppercase">
+              {section.title ? text(section.title, locale) : words.others}
+            </h2>
+          ) : null}
+          <ul className="grid gap-3">
+            {section.forms.map((summary) => {
+              const summaryText = summary.catalogue ? text(summary.catalogue.summary, locale) : '';
+              const minutes = summary.catalogue?.minutes;
+              return (
+                <li key={summary.key}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-auto min-h-14 w-full flex-col items-start gap-1 px-4 py-3 text-left text-base whitespace-normal"
+                    onClick={() => {
+                      onOpen(summary.key);
+                    }}
+                  >
+                    <span className="font-medium">{text(summary.title, locale)}</span>
+                    {summaryText ? (
+                      <span className="text-sm font-normal text-muted-foreground">{summaryText}</span>
+                    ) : null}
+                    {minutes === undefined ? null : (
+                      <span className="text-xs font-normal text-muted-foreground">{words.minutes(minutes)}</span>
+                    )}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/** A form's own page: what will be asked and what will not, the consent, then the questions. */
+function Intro({
+  opened,
+  consent,
+  locale,
+  shareable,
+  onStart,
+}: {
+  opened: Opened;
+  consent: Texts | null;
+  locale: Locale;
+  shareable: boolean;
+  onStart: () => void;
+}) {
+  const words = WORDS[locale];
+  const [agreed, setAgreed] = useState(false);
+  const { summary, form, leftOut, closed } = opened;
+  const title = text(summary.title, locale);
+  const link = `${window.location.origin}/f/${summary.key}`;
+  return (
+    <section className="flex flex-col gap-6">
+      <div className="flex flex-col gap-2">
+        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+        {summary.catalogue && text(summary.catalogue.summary, locale) ? (
+          <p className="text-muted-foreground">{text(summary.catalogue.summary, locale)}</p>
+        ) : null}
+        {summary.catalogue?.minutes === undefined ? null : (
+          <p className="text-sm text-muted-foreground">{words.minutes(summary.catalogue.minutes)}</p>
+        )}
+      </div>
+
+      {closed ? (
+        <Alert role="status">
+          <AlertDescription className="text-base text-foreground">{text(closed, locale)}</AlertDescription>
+        </Alert>
+      ) : (
+        <>
+          <div className="flex flex-col gap-2">
+            <h2 className="text-base font-semibold">{words.asked}</h2>
+            <ul className="list-disc pl-6">
+              {form.fields.map((field) => (
+                <li key={field.path}>
+                  {text(field.label, locale)}
+                  {field.when ? <span className="text-muted-foreground"> ({words.ifApplicable})</span> : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+          {leftOut.length > 0 ? (
+            <div className="flex flex-col gap-2">
+              <h2 className="text-base font-semibold">{words.notAsked}</h2>
+              <ul className="list-disc pl-6 text-muted-foreground">
+                {leftOut.map((label) => (
+                  <li key={`${label.en}/${label.fr}`}>{text(label, locale)}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {consent ? (
+            <div className="flex flex-col gap-3 rounded-lg border p-4">
+              <p className="text-sm">{text(consent, locale)}</p>
+              <div className="flex items-center gap-3">
+                <Checkbox
+                  id="consent"
+                  checked={agreed}
+                  onCheckedChange={(checked) => {
+                    setAgreed(checked === true);
+                  }}
+                />
+                <Label htmlFor="consent" className="text-base font-normal">
+                  {words.agree}
+                </Label>
+              </div>
+            </div>
+          ) : null}
+          <Button
+            type="button"
+            size="lg"
+            className="h-12 self-start text-base"
+            disabled={consent !== null && !agreed}
+            onClick={onStart}
+          >
+            {words.start}
+          </Button>
+        </>
+      )}
+
+      {shareable ? (
+        <details className="rounded-lg border p-4">
+          <summary className="cursor-pointer font-medium">{words.share}</summary>
+          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-start">
+            <img
+              src={`/api/forms/${encodeURIComponent(summary.key)}/qr.svg`}
+              alt={words.qr(title)}
+              className="size-40 rounded-md bg-white"
+            />
+            <p className="text-sm">
+              <span className="block text-muted-foreground">{words.link}</span>
+              <a href={link} className="break-all underline">
+                {link}
+              </a>
+            </p>
+          </div>
+        </details>
+      ) : null}
+    </section>
+  );
+}
+
+/** The answers to the questions asked, each with a way back to change it, then sending. */
+function Review({
+  opened,
+  answers,
+  locale,
+  onChange,
+  onSend,
+}: {
+  opened: Opened;
+  answers: Answers;
+  locale: Locale;
+  onChange: (path: string) => void;
+  onSend: () => Promise<void>;
+}) {
+  const words = WORDS[locale];
+  const [sending, setSending] = useState(false);
+  const shown = asked(opened.form, answers);
+  const fields = opened.form.fields.filter((field) => shown.has(field.path));
+  return (
+    <section className="flex flex-col gap-6">
+      <div className="flex flex-col gap-1">
+        <h1 className="text-2xl font-semibold tracking-tight">{words.check}</h1>
+        <p className="text-muted-foreground">{words.checkHint}</p>
+      </div>
+      <dl className="divide-y rounded-lg border">
+        {fields.map((field) => {
+          const value = answers[field.path];
+          const label = text(field.label, locale);
+          return (
+            <div key={field.path} className="flex items-start justify-between gap-4 px-4 py-3">
+              <div className="min-w-0">
+                <dt className="text-sm text-muted-foreground">{label}</dt>
+                <dd className="text-base break-words">
+                  {value === undefined || value === '' ? words.notAnswered : answerText(field, value, locale)}
+                </dd>
+              </div>
+              <Button
+                type="button"
+                variant="link"
+                className="shrink-0"
+                aria-label={words.changeLabel(label)}
+                onClick={() => {
+                  onChange(field.path);
+                }}
+              >
+                {words.change}
+              </Button>
+            </div>
+          );
+        })}
+      </dl>
+      <Button
+        type="button"
+        size="lg"
+        className="h-12 self-start text-base"
+        disabled={sending}
+        onClick={() => {
+          setSending(true);
+          void onSend().finally(() => {
+            setSending(false);
+          });
+        }}
+      >
+        {opened.decides ? words.submit : words.send}
+      </Button>
+    </section>
+  );
+}
+
+const BADGE = {
+  favourable: 'border-transparent bg-success text-white',
+  review: 'border-transparent bg-warning text-black',
+  unfavourable: 'border-transparent bg-muted text-foreground',
+} as const;
+
+function Result({ result, locale, onAgain }: { result: Decided; locale: Locale; onAgain: () => void }) {
+  const words = WORDS[locale];
+  return (
+    <section className="flex flex-col gap-6" aria-live="polite">
+      <Badge className={`self-start rounded-full px-3 py-1 text-sm ${BADGE[result.outcome]}`}>
+        {words.outcome[result.outcome]}
+      </Badge>
+      <p className="text-lg">{text(result.text, locale)}</p>
+      <Reference reference={result.reference} locale={locale} />
+      {result.documents.length > 0 ? (
+        <div className="flex flex-col gap-2">
+          <h2 className="text-base font-semibold">{words.documents}</h2>
+          <ul className="list-disc pl-6">
+            {result.documents.map((document) => (
+              <li key={document.en}>{text(document, locale)}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      <Button type="button" variant="outline" size="lg" className="h-12 self-start text-base" onClick={onAgain}>
+        {words.again}
+      </Button>
+    </section>
+  );
+}
+
+function Reference({ reference, locale }: { reference: string; locale: Locale }) {
+  const words = WORDS[locale];
+  return (
+    <Card className="py-4">
+      <CardContent className="px-4">
+        <p className="text-sm text-muted-foreground">{words.reference}</p>
+        <p className="font-mono text-2xl font-semibold tracking-wider">{reference}</p>
+        <p className="text-sm text-muted-foreground">{words.keep}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
+function Received({
+  reference,
+  ending,
+  locale,
+  onAgain,
+}: {
+  reference: string;
+  ending: Ending | null;
+  locale: Locale;
+  onAgain: () => void;
+}) {
+  const words = WORDS[locale];
+  const title = ending ? text(ending.title, locale) : '';
+  const body = ending ? text(ending.text, locale) : '';
+  return (
+    <section className="flex flex-col gap-6" aria-live="polite">
+      <h1 className="text-2xl font-semibold tracking-tight">{title || words.thanks}</h1>
+      {body ? <p className="text-base whitespace-pre-line text-muted-foreground">{body}</p> : null}
+      <Reference reference={reference} locale={locale} />
+      <Button type="button" variant="outline" size="lg" className="h-12 self-start text-base" onClick={onAgain}>
+        {words.again}
+      </Button>
+    </section>
+  );
+}

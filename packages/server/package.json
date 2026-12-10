@@ -1,0 +1,36 @@
+{
+  "name": "@donka/fieldkit-server",
+  "version": "0.0.0",
+  "description": "The only part of Fieldkit that talks to Donka: serves forms, checks answers and asks the Runtime",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "fieldkit-server": "./src/main.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@donka/fieldkit-core": "workspace:*",
+    "@hono/node-server": "^1.19.0",
+    "@node-rs/argon2": "2.2.2",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "better-auth": "1.7.30",
+    "exceljs": "4.4.0",
+    "hono": "^4.10.0",
+    "nodemailer": "10.6.6",
+    "pg": "8.23.1",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
+    "@types/qrcode": "1.5.6",
+    "jose": "6.2.3"
+  }
+}

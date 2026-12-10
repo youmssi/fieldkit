@@ -1,0 +1,13 @@
+{
+  "name": "@donka/fieldkit-core",
+  "version": "0.0.0",
+  "description": "Reads a Donka release's input contract into a form and checks answers the way the Runtime will",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\""
+  }
+}

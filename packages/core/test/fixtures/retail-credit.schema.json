@@ -1,0 +1,139 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["applicant", "loan", "bureau"],
+  "properties": {
+    "applicant": {
+      "type": "object",
+      "required": ["age", "employment", "monthsInJob", "monthlyIncome", "monthlyDebtPayments", "salaryDomiciled"],
+      "properties": {
+        "age": {
+          "type": "integer",
+          "minimum": 18,
+          "maximum": 100,
+          "x-donka": {
+            "label": {
+              "en": "Age",
+              "fr": "Âge"
+            },
+            "protected": true
+          }
+        },
+        "employment": {
+          "type": "string",
+          "enum": ["public", "private", "self-employed", "informal"],
+          "x-donka": {
+            "label": {
+              "en": "Employment",
+              "fr": "Emploi"
+            },
+            "help": {
+              "en": "Where the income comes from.",
+              "fr": "D'où vient le revenu."
+            }
+          }
+        },
+        "monthsInJob": {
+          "type": "integer",
+          "minimum": 0,
+          "x-donka": {
+            "label": {
+              "en": "Months in current job",
+              "fr": "Mois dans l'emploi actuel"
+            }
+          }
+        },
+        "monthlyIncome": {
+          "type": "number",
+          "minimum": 0,
+          "x-donka": {
+            "label": {
+              "en": "Net monthly income (XAF)",
+              "fr": "Revenu mensuel net (XAF)"
+            }
+          }
+        },
+        "monthlyDebtPayments": {
+          "type": "number",
+          "minimum": 0,
+          "x-donka": {
+            "label": {
+              "en": "Current monthly repayments (XAF)",
+              "fr": "Remboursements mensuels en cours (XAF)"
+            }
+          }
+        },
+        "salaryDomiciled": {
+          "type": "boolean",
+          "x-donka": {
+            "label": {
+              "en": "Salary paid into this bank",
+              "fr": "Salaire domicilié dans la banque"
+            }
+          }
+        }
+      }
+    },
+    "loan": {
+      "type": "object",
+      "required": ["amount", "termMonths"],
+      "properties": {
+        "amount": {
+          "type": "number",
+          "minimum": 1,
+          "x-donka": {
+            "label": {
+              "en": "Amount (XAF)",
+              "fr": "Montant (XAF)"
+            }
+          }
+        },
+        "termMonths": {
+          "type": "integer",
+          "minimum": 1,
+          "x-donka": {
+            "label": {
+              "en": "Term (months)",
+              "fr": "Durée (mois)"
+            }
+          }
+        }
+      }
+    },
+    "bureau": {
+      "type": "object",
+      "required": ["checked", "activeLoans", "worstDaysPastDue"],
+      "properties": {
+        "checked": {
+          "type": "boolean",
+          "x-donka": {
+            "label": {
+              "en": "Credit bureau consulted",
+              "fr": "Bureau de crédit consulté"
+            }
+          }
+        },
+        "activeLoans": {
+          "type": "integer",
+          "minimum": 0,
+          "x-donka": {
+            "label": {
+              "en": "Loans running elsewhere",
+              "fr": "Crédits en cours ailleurs"
+            }
+          }
+        },
+        "worstDaysPastDue": {
+          "type": "integer",
+          "minimum": 0,
+          "x-donka": {
+            "label": {
+              "en": "Worst arrears (days, 24 months)",
+              "fr": "Pire retard (jours, 24 mois)"
+            }
+          }
+        }
+      }
+    }
+  }
+}

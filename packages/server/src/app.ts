@@ -1,0 +1,790 @@
+/**
+ * fieldkit-server's API (ADR-009, ADR-010). It serves each form's contract, from a JSON Schema file
+ * or a release published in Donka, checks submitted answers against it and returns a reference
+ * code. A Donka form is decided by the Runtime and answered with only the wording Studio published
+ * with the release; a form with a webhook also has each submission delivered there, signed.
+ */
+import {
+  catalogueOf,
+  check,
+  contractOf,
+  ContractError,
+  draftFromXlsForm,
+  present,
+  presentation,
+  readContract,
+  selfService,
+  toRequest,
+  xlsFormOf,
+  type Answers,
+} from '@donka/fieldkit-core';
+import { randomBytes } from 'node:crypto';
+
+import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+
+import type { Accounts } from './accounts.ts';
+import { brandCss } from './brand.ts';
+import type { Config, FormSetting } from './config.ts';
+import { clientAddress, limiter, referenceCode } from './limits.ts';
+import { checkContract } from './contract-check.ts';
+import { servePage } from './page.ts';
+import { EMBED_SCRIPT, NOT_FOUND_PAGE, publicAddress, qrSvg } from './portal.ts';
+import { RuntimeRefused, RuntimeUnavailable, type Runtime } from './runtime.ts';
+import { responsesCsv } from './csv.ts';
+import { DraftRefused, FORM_KEY, KeyTaken, type ResponseFilter, type Store } from './stored.ts';
+import type { Webhooks } from './webhooks.ts';
+import { readXlsForm, WorkbookRefused, writeXlsForm, XLSX_MAX_BYTES } from './xlsx.ts';
+
+export interface Log {
+  warn(message: string, fields?: Record<string, unknown>): void;
+  info(message: string, fields?: Record<string, unknown>): void;
+}
+
+export interface Dependencies {
+  config: Config;
+  /** The Donka Runtime; `null` when no form comes from Donka. */
+  runtime: Runtime | null;
+  /** Webhook delivery; `null` when no form has a webhook. */
+  webhooks: Webhooks | null;
+  log: Log;
+  /** Sign-in and workspaces; `null` when no database is configured. */
+  accounts?: Accounts | null;
+  /** Forms built in the editor (DNK-97); `null` when no database is configured. */
+  stored?: Store | null;
+  /** The address of the connection the request came on (the adapter's socket). */
+  remote: (context: Context) => string | undefined;
+}
+
+type Json = Record<string, unknown>;
+
+function isObject(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function answersOf(body: unknown): Answers | null {
+  if (!isObject(body) || !isObject(body.answers)) {
+    return null;
+  }
+  const answers: Answers = {};
+  const scalar = (value: unknown): value is string | number => typeof value === 'string' || typeof value === 'number';
+  for (const [path, value] of Object.entries(body.answers)) {
+    if (scalar(value) || typeof value === 'boolean') {
+      answers[path] = value;
+    } else if (Array.isArray(value) && value.length <= 100 && value.every(scalar)) {
+      // The choices of a multiple-choice question.
+      answers[path] = value;
+    } else if (value !== null && value !== undefined) {
+      return null;
+    }
+  }
+  return answers;
+}
+
+/** The key of a form listed by a catalogue: its decision's path, without `.json`, in dashes. */
+export function keyOf(decision: string): string {
+  return decision
+    .replace(/\.json$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 63);
+}
+
+export function app({ config, runtime, webhooks, log, remote, accounts = null, stored = null }: Dependencies) {
+  const server = new Hono();
+  const budget = limiter(config.rateLimit);
+
+  /**
+   * The forms set by hand, then each decision a Donka project lists in its portal catalogue.
+   * The Runtime's rules document is cached, so this follows Studio within the contract's time
+   * to live. A decision already set by hand keeps its own key and settings.
+   */
+  async function settings(): Promise<FormSetting[]> {
+    const listed = await configured();
+    const taken = new Set(listed.map((form) => form.key));
+    // Then the forms published from the editor; one whose key the settings took is not served.
+    if (stored !== null) {
+      try {
+        for (const form of await stored.published()) {
+          if (taken.has(form.key)) {
+            log.warn('editor form skipped: its key is taken', { key: form.key });
+            continue;
+          }
+          taken.add(form.key);
+          listed.push({
+            key: form.key,
+            source: { kind: 'file', path: `editor:${form.key}`, contract: form.contract },
+            webhook: null,
+            layout: 'questions',
+            closed: null,
+            // A form built in the editor may be embedded on any site served over HTTPS.
+            embed: ['https:'],
+            stored: { id: form.id, version: form.version },
+          });
+        }
+      } catch (error) {
+        log.warn('editor forms unavailable', { error: String(error) });
+      }
+    }
+    return listed;
+  }
+
+  /** The forms the server's settings name: set by hand, then listed by a Donka catalogue. */
+  async function configured(): Promise<FormSetting[]> {
+    const listed = [...config.forms];
+    const taken = new Set(listed.map((form) => form.key));
+    const sources = new Set(
+      listed.flatMap((form) =>
+        form.source.kind === 'donka' ? [`${form.source.project}/${form.source.decision}`] : [],
+      ),
+    );
+    for (const catalogue of config.catalogues) {
+      if (runtime === null) {
+        break;
+      }
+      let decisions: string[];
+      try {
+        decisions = await runtime.decisions(catalogue.project);
+      } catch (error) {
+        log.warn('catalogue unavailable', { project: catalogue.project, error: String(error) });
+        continue;
+      }
+      for (const decision of decisions) {
+        const source = { kind: 'donka' as const, project: catalogue.project, decision };
+        if (sources.has(`${source.project}/${decision}`)) {
+          continue;
+        }
+        if (catalogueOf(await runtime.contract(source)) === null) {
+          continue;
+        }
+        const key = keyOf(decision);
+        if (key === '' || taken.has(key)) {
+          log.warn('catalogue form skipped: its key is taken', { project: catalogue.project, decision, key });
+          continue;
+        }
+        taken.add(key);
+        listed.push({
+          key,
+          source,
+          webhook: catalogue.webhook,
+          layout: catalogue.layout,
+          closed: catalogue.closed,
+          embed: catalogue.embed,
+        });
+      }
+    }
+    return listed;
+  }
+
+  async function find(key: string): Promise<FormSetting | undefined> {
+    return (await settings()).find((form) => form.key === key);
+  }
+
+  server.use(async (context, next) => {
+    await next();
+    if (!context.res.headers.has('Cache-Control')) {
+      context.header('Cache-Control', 'no-store');
+    }
+    context.header('X-Content-Type-Options', 'nosniff');
+    context.header('Referrer-Policy', 'no-referrer');
+  });
+
+  const addressOf = (context: Context) =>
+    publicAddress(
+      context.req.url,
+      {
+        host: context.req.header('host'),
+        forwardedHost: context.req.header('x-forwarded-host'),
+        forwardedProto: context.req.header('x-forwarded-proto'),
+      },
+      remote(context),
+      config.trustedProxies,
+    );
+
+  server.get('/api/health', (context) => context.json({ status: 'ok' }));
+
+  // The portal answers only on its own domains; health checks come from inside, by address.
+  server.use(async (context, next) => {
+    if (config.publicHosts.length > 0 && !config.publicHosts.includes(addressOf(context).host)) {
+      return context.html(NOT_FOUND_PAGE, 404);
+    }
+    await next();
+  });
+
+  // Form owners sign in here (DNK-96); people who answer a form never do.
+  server.get('/api/accounts', (context) => context.json({ enabled: accounts !== null, oidc: accounts?.oidc ?? null }));
+  server.on(
+    ['GET', 'POST'],
+    '/api/auth/*',
+    bodyLimit({ maxSize: 16 * 1024, onError: (context) => context.json({ error: 'too_large' }, 413) }),
+    (context) => {
+      if (accounts === null) {
+        return context.json({ error: 'not_found' }, 404);
+      }
+      return accounts.handle(
+        context.req.raw,
+        clientAddress(remote(context), context.req.header('x-forwarded-for'), config.trustedProxies),
+      );
+    },
+  );
+
+  // The editor (DNK-97): members of a workspace, owners and editors, build its forms.
+  const editorBody = bodyLimit({
+    maxSize: 256 * 1024,
+    onError: (context) => context.json({ error: 'too_large' }, 413),
+  });
+
+  /** The member acting on the workspace, or the answer that refuses them. */
+  async function editor(context: Context): Promise<{ user: string; workspace: string; store: Store } | Response> {
+    if (accounts === null || stored === null) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    // A change comes only from Fieldkit's own page: another site cannot act with its cookie.
+    const origin = context.req.header('origin');
+    if (
+      context.req.method !== 'GET' &&
+      origin !== undefined &&
+      origin !== new URL(config.accounts?.publicUrl ?? context.req.url).origin
+    ) {
+      return context.json({ error: 'forbidden' }, 403);
+    }
+    const session = await accounts.auth.api.getSession({ headers: context.req.raw.headers }).catch(() => null);
+    if (session === null) {
+      return context.json({ error: 'unauthorized' }, 401);
+    }
+    const workspace = context.req.param('workspace') ?? '';
+    if (!(await stored.canEdit(workspace, session.user.id))) {
+      return context.json({ error: 'forbidden' }, 403);
+    }
+    return { user: session.user.id, workspace, store: stored };
+  }
+
+  /** Whether the server's own settings already use a key. */
+  async function reserved(key: string): Promise<boolean> {
+    return (await configured()).some((form) => form.key === key);
+  }
+
+  async function bodyOf(context: Context): Promise<Json | null> {
+    try {
+      const body: unknown = await context.req.json();
+      return isObject(body) ? body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function refused(context: Context, error: unknown): Response {
+    if (error instanceof KeyTaken) {
+      return context.json({ error: 'key_taken' }, 409);
+    }
+    if (error instanceof DraftRefused) {
+      return context.json({ error: error.message, problems: error.problems }, 422);
+    }
+    throw error;
+  }
+
+  server.get('/api/workspaces/:workspace/forms', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    return context.json({ forms: await member.store.list(member.workspace) });
+  });
+
+  server.post('/api/workspaces/:workspace/forms', editorBody, async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const body = await bodyOf(context);
+    if (body === null || typeof body.key !== 'string') {
+      return context.json({ error: 'invalid' }, 400);
+    }
+    if (FORM_KEY.test(body.key) && (await reserved(body.key))) {
+      return context.json({ error: 'key_taken' }, 409);
+    }
+    try {
+      return context.json(await member.store.create(member.workspace, member.user, body.key, body.contract), 201);
+    } catch (error) {
+      return refused(context, error);
+    }
+  });
+
+  // XLSForm (DNK-72): a KoboToolbox or ODK workbook becomes a draft; a form goes out as one.
+  const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+  /** A key like the editor draws for a new form. */
+  function randomKey(): string {
+    return `form-${randomBytes(4).toString('hex').slice(0, 6)}`;
+  }
+
+  async function workbook(contract: unknown, key: string): Promise<Response> {
+    const { form, unsupported } = xlsFormOf(contract, key);
+    const bytes = await writeXlsForm(form, unsupported);
+    return new Response(bytes, {
+      headers: {
+        'Content-Type': XLSX,
+        'Content-Disposition': `attachment; filename="${key}.xlsx"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  server.post(
+    '/api/workspaces/:workspace/forms/import',
+    bodyLimit({ maxSize: XLSX_MAX_BYTES, onError: (context) => context.json({ error: 'too_large' }, 413) }),
+    async (context) => {
+      const member = await editor(context);
+      if (member instanceof Response) {
+        return member;
+      }
+      let imported;
+      try {
+        imported = draftFromXlsForm(await readXlsForm(new Uint8Array(await context.req.arrayBuffer())));
+      } catch (error) {
+        if (error instanceof WorkbookRefused) {
+          return context.json({ error: error.message }, error.message === 'too_large' ? 413 : 422);
+        }
+        throw error;
+      }
+      const contract = contractOf(imported.draft);
+      // The form's id names it when it can; another key is drawn when it cannot or is taken.
+      const wanted = (imported.formId ?? '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      const keys = [FORM_KEY.test(wanted) ? wanted : null, randomKey(), randomKey()].filter(
+        (key): key is string => key !== null,
+      );
+      for (const key of keys) {
+        if (await reserved(key)) {
+          continue;
+        }
+        try {
+          const form = await member.store.create(member.workspace, member.user, key, contract);
+          return context.json({ form, unsupported: imported.unsupported }, 201);
+        } catch (error) {
+          if (!(error instanceof KeyTaken)) {
+            return refused(context, error);
+          }
+        }
+      }
+      return context.json({ error: 'key_taken' }, 409);
+    },
+  );
+
+  server.get('/api/workspaces/:workspace/forms/:id/xlsform', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const form = await member.store.get(member.workspace, context.req.param('id'));
+    return form === null ? context.json({ error: 'not_found' }, 404) : workbook(form.contract, form.key);
+  });
+
+  server.get('/api/workspaces/:workspace/forms/:id', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const form = await member.store.get(member.workspace, context.req.param('id'));
+    return form === null ? context.json({ error: 'not_found' }, 404) : context.json(form);
+  });
+
+  server.put('/api/workspaces/:workspace/forms/:id', editorBody, async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const body = await bodyOf(context);
+    if (body === null || (body.key !== undefined && typeof body.key !== 'string')) {
+      return context.json({ error: 'invalid' }, 400);
+    }
+    const key = typeof body.key === 'string' ? body.key : undefined;
+    if (body.retentionDays !== undefined && typeof body.retentionDays !== 'number') {
+      return context.json({ error: 'invalid' }, 400);
+    }
+    const retentionDays = typeof body.retentionDays === 'number' ? body.retentionDays : undefined;
+    if (key !== undefined && FORM_KEY.test(key) && (await reserved(key))) {
+      return context.json({ error: 'key_taken' }, 409);
+    }
+    try {
+      const form = await member.store.save(member.workspace, member.user, context.req.param('id'), {
+        contract: body.contract,
+        ...(key === undefined ? {} : { key }),
+        ...(retentionDays === undefined ? {} : { retentionDays }),
+      });
+      return form === null ? context.json({ error: 'not_found' }, 404) : context.json(form);
+    } catch (error) {
+      return refused(context, error);
+    }
+  });
+
+  // A form's responses (DNK-98): read, opened one by one, deleted, exported; each is audited.
+  const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+  /** The filter a request names, or `null` when one of its days is not a date. */
+  function filterOf(context: Context): ResponseFilter | null {
+    const filter: ResponseFilter = {};
+    for (const name of ['from', 'to'] as const) {
+      const value = context.req.query(name);
+      if (value !== undefined && value !== '') {
+        if (!DAY.test(value) || Number.isNaN(Date.parse(value))) {
+          return null;
+        }
+        filter[name] = value;
+      }
+    }
+    const reference = context.req.query('reference')?.trim().slice(0, 32);
+    if (reference !== undefined && reference !== '') {
+      filter.reference = reference;
+    }
+    return filter;
+  }
+
+  server.get('/api/workspaces/:workspace/forms/:id/responses', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const filter = filterOf(context);
+    if (filter === null) {
+      return context.json({ error: 'invalid' }, 400);
+    }
+    const limit = Math.min(Math.max(Number(context.req.query('limit') ?? 50) || 50, 1), 100);
+    const offset = Math.max(Number(context.req.query('offset') ?? 0) || 0, 0);
+    const id = context.req.param('id');
+    const found = await member.store.responses(
+      member.workspace,
+      member.user,
+      id,
+      filter,
+      { limit, offset },
+      'responses.list',
+    );
+    if (found === null) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    return context.json({ ...found, contract: await member.store.latestContract(member.workspace, id) });
+  });
+
+  server.get('/api/workspaces/:workspace/forms/:id/responses.csv', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const filter = filterOf(context);
+    if (filter === null) {
+      return context.json({ error: 'invalid' }, 400);
+    }
+    const id = context.req.param('id');
+    const found = await member.store.responses(
+      member.workspace,
+      member.user,
+      id,
+      filter,
+      { limit: null, offset: 0 },
+      'responses.export',
+    );
+    if (found === null) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    const contract = await member.store.latestContract(member.workspace, id);
+    let columns: string[] = [];
+    try {
+      // In the order the form asks them, page by page.
+      columns = contract === null ? [] : readContract(contract).steps.flatMap((step) => step.fields);
+    } catch {
+      // A version that cannot be read gives no order: the answers' own names are the columns.
+    }
+    const form = await member.store.get(member.workspace, id);
+    const name = `${form?.key ?? 'responses'}-${new Date().toISOString().slice(0, 10)}.csv`;
+    return context.body(responsesCsv(columns, found.responses), 200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="${name}"`,
+    });
+  });
+
+  server.get('/api/workspaces/:workspace/forms/:id/responses/:response', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const found = await member.store.response(
+      member.workspace,
+      member.user,
+      context.req.param('id'),
+      context.req.param('response'),
+    );
+    return found === null ? context.json({ error: 'not_found' }, 404) : context.json(found);
+  });
+
+  server.delete('/api/workspaces/:workspace/forms/:id/responses/:response', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const removed = await member.store.removeResponse(
+      member.workspace,
+      member.user,
+      context.req.param('id'),
+      context.req.param('response'),
+    );
+    return removed ? context.body(null, 204) : context.json({ error: 'not_found' }, 404);
+  });
+
+  server.post('/api/workspaces/:workspace/forms/:id/publish', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    try {
+      const form = await member.store.publish(member.workspace, member.user, context.req.param('id'));
+      return form === null ? context.json({ error: 'not_found' }, 404) : context.json(form);
+    } catch (error) {
+      return refused(context, error);
+    }
+  });
+
+  server.delete('/api/workspaces/:workspace/forms/:id', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const removed = await member.store.remove(member.workspace, member.user, context.req.param('id'));
+    return removed ? context.body(null, 204) : context.json({ error: 'not_found' }, 404);
+  });
+
+  server.get('/embed.js', (context) => {
+    context.header('Cache-Control', 'public, max-age=300');
+    return context.body(EMBED_SCRIPT, 200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+  });
+
+  // The organisation's brand: its name, logo and appearance for the page, and the theme
+  // variables it replaces. Read on every page load, so a short cache keeps a change quick.
+  server.get('/api/brand', (context) =>
+    context.json({
+      name: config.brand.name,
+      logo: config.logo === null ? null : '/brand/logo',
+      appearance: config.brand.appearance,
+      headline: config.portal.headline,
+      consent: config.portal.consent,
+    }),
+  );
+  const css = brandCss(config.brand);
+  server.get('/brand.css', (context) => {
+    context.header('Cache-Control', 'public, max-age=300');
+    return context.body(css, 200, { 'Content-Type': 'text/css; charset=utf-8' });
+  });
+  server.get('/brand/logo', (context) => {
+    if (config.logo === null) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    context.header('Cache-Control', 'public, max-age=300');
+    // An SVG logo opened on its own must not run anything on this origin.
+    context.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    return context.body(new Uint8Array(config.logo.body), 200, { 'Content-Type': config.logo.type });
+  });
+
+  // A Donka release's self-service form leaves out identifying fields (ADR-009); a form from a
+  // file asks everything its contract describes.
+  async function contractFor(setting: FormSetting) {
+    const { source } = setting;
+    if (source.kind === 'file') {
+      return { contract: source.contract, form: readContract(source.contract) };
+    }
+    if (runtime === null) {
+      throw new RuntimeUnavailable('no Runtime is configured');
+    }
+    const contract = await runtime.contract(source);
+    return { contract, form: selfService(readContract(contract)) };
+  }
+
+  server.get('/api/forms', async (context) => {
+    const listed = [];
+    for (const setting of await settings()) {
+      try {
+        const { contract } = await contractFor(setting);
+        const hints = isObject(contract['x-donka']) ? contract['x-donka'] : {};
+        const form = isObject(hints.form) ? hints.form : {};
+        const title = isObject(form.title) ? form.title : { en: setting.key, fr: setting.key };
+        listed.push({ key: setting.key, title, catalogue: catalogueOf(contract), closed: setting.closed !== null });
+      } catch (error) {
+        log.warn('form unavailable', { form: setting.key, error: String(error) });
+      }
+    }
+    return context.json({ forms: listed });
+  });
+
+  server.get('/api/forms/:key/contract', async (context) => {
+    const setting = await find(context.req.param('key'));
+    if (!setting) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    try {
+      const { contract } = await contractFor(setting);
+      // A Donka release decides, and its page leaves out identifying fields as the server does.
+      const donka = setting.source.kind === 'donka';
+      return context.json({
+        contract,
+        selfService: donka,
+        decides: donka,
+        layout: setting.layout,
+        closed: setting.closed,
+      });
+    } catch (error) {
+      log.warn('contract unavailable', { form: setting.key, error: String(error) });
+      return context.json({ error: 'unavailable' }, 503);
+    }
+  });
+
+  // Any form served here as an XLSForm, a Donka release's included, for KoboToolbox or ODK.
+  server.get('/api/forms/:key/xlsform', async (context) => {
+    const setting = await find(context.req.param('key'));
+    if (!setting) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    let contract;
+    try {
+      ({ contract } = await contractFor(setting));
+    } catch (error) {
+      log.warn('contract unavailable', { form: setting.key, error: String(error) });
+      return context.json({ error: 'unavailable' }, 503);
+    }
+    return workbook(contract, setting.key);
+  });
+
+  // The form's direct link as a QR code, on the domain the request names.
+  server.get('/api/forms/:key/qr.svg', async (context) => {
+    const setting = await find(context.req.param('key'));
+    if (!setting) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    const link = `${addressOf(context).origin}/f/${setting.key}`;
+    context.header('Cache-Control', 'public, max-age=300');
+    return context.body(await qrSvg(link), 200, { 'Content-Type': 'image/svg+xml' });
+  });
+
+  server.post(
+    '/api/forms/:key/submissions',
+    bodyLimit({ maxSize: 16 * 1024, onError: (context) => context.json({ error: 'too_large' }, 413) }),
+    async (context) => {
+      const setting = await find(context.req.param('key'));
+      if (!setting) {
+        return context.json({ error: 'not_found' }, 404);
+      }
+      if (setting.closed !== null) {
+        return context.json({ error: 'closed' }, 410);
+      }
+      const wait = budget.take(
+        clientAddress(remote(context), context.req.header('x-forwarded-for'), config.trustedProxies),
+      );
+      if (wait > 0) {
+        context.header('Retry-After', String(wait));
+        return context.json({ error: 'rate_limited', retryAfter: wait }, 429);
+      }
+      let body: unknown;
+      try {
+        body = await context.req.json();
+      } catch {
+        return context.json({ error: 'invalid' }, 400);
+      }
+      // A field people never see: only an automated client fills it in.
+      if (isObject(body) && typeof body.website === 'string' && body.website !== '') {
+        log.info('automated submission refused', { form: setting.key });
+        return context.json({ error: 'invalid' }, 400);
+      }
+      const answers = answersOf(body);
+      if (answers === null) {
+        return context.json({ error: 'invalid' }, 400);
+      }
+
+      let loaded;
+      try {
+        loaded = await contractFor(setting);
+      } catch (error) {
+        log.warn('contract unavailable', { form: setting.key, error: String(error) });
+        return context.json({ error: 'unavailable' }, 503);
+      }
+      const known = new Set(loaded.form.fields.map((field) => field.path));
+      if (Object.keys(answers).some((path) => !known.has(path))) {
+        return context.json({ error: 'invalid' }, 400);
+      }
+      const problems = check(loaded.form, answers);
+      if (problems.length === 0) {
+        problems.push(...checkContract(loaded.contract, answers, loaded.form));
+      }
+      if (problems.length > 0) {
+        return context.json({ error: 'invalid_answers', problems }, 422);
+      }
+
+      const reference = referenceCode();
+      // Answers to questions the other answers no longer ask for (DNK-102) are not sent.
+      const request = toRequest(answers, loaded.form);
+      const { source } = setting;
+      let reply: Json = { reference };
+      let outcome: string | null = null;
+      if (source.kind === 'donka' && runtime !== null) {
+        try {
+          const evaluation = await runtime.evaluate(source, request, reference);
+          const result = present(presentation(loaded.contract), evaluation.result);
+          outcome = result.outcome;
+          reply = { reference, ...result };
+          log.info('submission decided', {
+            form: setting.key,
+            reference,
+            outcome,
+            decisionId: evaluation.decisionId,
+          });
+        } catch (error) {
+          if (error instanceof RuntimeRefused) {
+            log.warn('runtime refused the request', { form: setting.key, reference });
+            return context.json({ error: 'invalid_answers', problems: [] }, 422);
+          }
+          if (error instanceof RuntimeUnavailable || error instanceof ContractError) {
+            log.warn('runtime unavailable', { form: setting.key, reference, error: String(error) });
+            return context.json({ error: 'unavailable' }, 503);
+          }
+          throw error;
+        }
+      } else {
+        log.info('submission received', { form: setting.key, reference });
+      }
+      // A form built in the editor keeps its responses; the respondent hears if that failed.
+      if (setting.stored !== undefined && stored !== null) {
+        try {
+          await stored.record(setting.stored.id, setting.stored.version, reference, request);
+        } catch (error) {
+          log.warn('response not kept', { form: setting.key, reference, error: String(error) });
+          return context.json({ error: 'unavailable' }, 503);
+        }
+      }
+      if (setting.webhook !== null && webhooks !== null) {
+        webhooks.send(setting.webhook, {
+          form: setting.key,
+          reference,
+          submittedAt: new Date().toISOString(),
+          answers: request,
+          outcome,
+        });
+      }
+      return context.json(reply);
+    },
+  );
+
+  if (config.webDir !== null) {
+    // A form's own page may be shown in an iframe by the sites listed for it, and only there.
+    servePage(server, config.webDir, async (path) => {
+      const match = /^\/f\/([a-z0-9-]+)\/?$/.exec(path);
+      return match?.[1] === undefined ? [] : ((await find(match[1]))?.embed ?? []);
+    });
+  }
+
+  server.onError((error, context) => {
+    log.warn('unexpected error', { error: String(error) });
+    return context.json({ error: 'unavailable' }, 500);
+  });
+
+  return server;
+}

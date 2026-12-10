@@ -1,22 +1,206 @@
 # Fieldkit by Donka
 
-Forms drawn from a decision's input contract. A bank publishes a credit product in
-[Donka Studio](https://github.com/youmssi/donka); Fieldkit reads the release's input contract and
-shows its questionnaire, in English or French, with the same fields, bounds and allowed values
-the [Donka Runtime](https://github.com/youmssi/donka-runtime) enforces. Nothing is configured
-twice.
+Step-by-step forms for anyone, in the spirit of Tally, with or without Donka. A form is a draft-07
+JSON Schema with `x-donka` hints (labels and help in English and French, choices, pages, result
+wording). It comes from one source:
 
-Fieldkit Web has two modes: **self-service**, for an applicant on a phone or a computer, and
-**assisted**, for a branch agent filling the form with a client. A bank installs it behind its
-DMZ on its own subdomain, or on its internal network only. The design is
-[ADR-009](https://github.com/youmssi/donka/blob/develop/docs/adr/009-fieldkit-web-from-the-release-contract.md);
-the work is story DNK-93.
+- a **JSON Schema file** you write, for a form that needs no Donka at all;
+- a **release published in [Donka Studio](https://github.com/youmssi/donka)**: Fieldkit reads the
+  release's input contract, so the questionnaire has the same fields, bounds and allowed values the
+  [Donka Runtime](https://github.com/youmssi/donka-runtime) enforces, and nothing is configured
+  twice.
+
+Each submission gets a reference code. A Donka form is decided by the Runtime; any form can also
+send each submission to a **webhook**, signed. Form owners sign in to workspaces they share with
+colleagues; a visual editor and a responses table come next (DNK-97, DNK-98). The design is
+[ADR-009](https://github.com/youmssi/donka/blob/develop/docs/adr/009-fieldkit-web-from-the-release-contract.md)
+and [ADR-010](https://github.com/youmssi/donka/blob/develop/docs/adr/010-fieldkit-stands-alone.md).
 
 ## Packages
 
-| Package                | What it does                                                          |
-| ---------------------- | --------------------------------------------------------------------- |
-| `@donka/fieldkit-core` | Reads a contract into fields and steps, and checks answers against it |
+| Package                  | What it does                                                                                         |
+| ------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `@donka/fieldkit-core`   | Reads a contract into fields and steps, and checks answers against it                                |
+| `@donka/fieldkit-ui`     | shadcn/ui components, taken from Donka Studio                                                        |
+| `@donka/fieldkit-react`  | The form a respondent fills, one question per screen or in pages, in English or French               |
+| `@donka/fieldkit-server` | Serves the page and contracts, checks answers, asks the Runtime, delivers webhooks                   |
+| `@donka/fieldkit-web`    | The page a respondent opens: the form step by step, then the result or a thank-you, with a reference |
+
+## fieldkit-server
+
+`fieldkit-server` reads a file form once at start, and a Donka form's contract from the Runtime's
+rules document (`GET /api/rules/{project}`), so it always matches the release the Runtime serves.
+It checks a submission against the whole contract with a draft-07 validator (the browser checks the
+fields it draws without generating code, so the page keeps a strict content security policy). For
+a Donka form it asks the Runtime with its own token and returns only the result wording the release
+publishes (`x-donka.form.result`): nothing else the decision returns reaches the respondent. A
+Donka form's page leaves out identifying fields (`x-donka.identifier`); a file form asks every
+field.
+
+A field with `x-donka.when` (`{ "field": "sector", "equals": "private" }`, or `"in": [ … ]`) is
+asked only while that earlier answer holds, and is required then; the contract states the same
+rule as a draft-07 `if`/`then` on its root's `allOf`, which Studio writes for a Donka form and you
+write yourself in a file form. A field whose condition reads a field the page does not ask is
+never asked, and the answers to questions no longer asked are left out of what is sent.
+
+| Variable                                                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                         | Default                    |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `FIELDKIT_FORMS`                                            | `[{"key":"contact","file":"/forms/contact.json","webhook":"https://…","layout":"pages"},{"key":"pret-salarie","project":"credit","decision":"pret-salarie.json"}]`; `layout` is `questions` (one per screen, the default) or `pages`; `{"catalogue":"credit"}` lists every decision Studio puts in the project's portal (DNK-103), under a key from its path; `FIELDKIT_PRODUCTS` is still read | required                   |
+| `FIELDKIT_RUNTIME_URL`                                      | The Runtime's internal URL                                                                                                                                                                                                                                                                                                                                                                      | required with a Donka form |
+| `FIELDKIT_RUNTIME_TOKEN` or `FIELDKIT_RUNTIME_TOKEN_FILE`   | The Runtime token for the Donka forms' projects; never sent to the browser                                                                                                                                                                                                                                                                                                                      | required with a Donka form |
+| `FIELDKIT_WEBHOOK_SECRET` or `FIELDKIT_WEBHOOK_SECRET_FILE` | The key webhook deliveries are signed with                                                                                                                                                                                                                                                                                                                                                      | required with a webhook    |
+| `FIELDKIT_WEBHOOK_RETRY_SECONDS`                            | The wait before each delivery attempt                                                                                                                                                                                                                                                                                                                                                           | `0,5,30,120,600`           |
+| `FIELDKIT_LISTEN`                                           | Address and port                                                                                                                                                                                                                                                                                                                                                                                | `127.0.0.1:8070`           |
+| `FIELDKIT_RATE_LIMIT`                                       | Submissions per client per minute                                                                                                                                                                                                                                                                                                                                                               | `20`                       |
+| `FIELDKIT_TRUSTED_PROXIES`                                  | Proxies whose `X-Forwarded-For` names the client, comma-separated                                                                                                                                                                                                                                                                                                                               | none                       |
+| `FIELDKIT_PORTAL`                                           | `{"headline":{"en":"…","fr":"…"},"consent":{"en":"…","fr":"…"}}`: the portal's title, and the consent an applicant accepts before starting; no consent is asked when it is unset                                                                                                                                                                                                                | none                       |
+| `FIELDKIT_PUBLIC_HOSTS`                                     | The domains the portal answers on, comma-separated (`forms.bank.example`); any other host gets a "no form here" page                                                                                                                                                                                                                                                                            | any host                   |
+| `FIELDKIT_CONTRACT_TTL_SECONDS`                             | How long a Donka contract is reused before it is read again                                                                                                                                                                                                                                                                                                                                     | `60`                       |
+| `FIELDKIT_RUNTIME_TIMEOUT_SECONDS`                          | Timeout for each Runtime call and webhook attempt                                                                                                                                                                                                                                                                                                                                               | `10`                       |
+
+| Route                               | Purpose                                                                                                                                                                                                                   |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/health`                   | Liveness                                                                                                                                                                                                                  |
+| `GET /api/forms`                    | The forms, with their title                                                                                                                                                                                               |
+| `GET /api/forms/{key}/contract`     | `{ contract, selfService, decides }`: the form's contract, whether its page leaves out identifying fields, and whether a decision answers it                                                                              |
+| `GET /api/forms/{key}/qr.svg`       | A QR code of the form's direct link, `https://<portal>/f/{key}`                                                                                                                                                           |
+| `GET /embed.js`                     | Sizes an embedded form's frame to its content                                                                                                                                                                             |
+| `POST /api/forms/{key}/submissions` | `{ "answers": { "path": value } }` → `{ reference }`, plus `outcome, text, documents` for a Donka form; `422` names the answers the contract refuses, `429` carries `Retry-After`, `503` means the Runtime is unavailable |
+
+### Sharing a form
+
+Each form has its own address, `https://<portal>/f/{key}`, shown with a QR code on the form's
+first screen. A form entry in `FIELDKIT_FORMS` (or a catalogue) may add:
+
+- `"closed": true`, or `"closed": {"en":"…","fr":"…"}`: the form still shows, says it no longer
+  takes answers, and the server refuses its submissions with `410`;
+- `"embed": ["https://www.bank.example"]`: the sites allowed to show the form in a frame. Paste on
+  such a site:
+
+```html
+<iframe
+  data-fieldkit
+  src="https://forms.bank.example/f/contact?embed"
+  title="Contact"
+  style="width:100%;border:0"
+></iframe>
+<script src="https://forms.bank.example/embed.js" async></script>
+```
+
+Behind a proxy, list it in `FIELDKIT_TRUSTED_PROXIES` so the links use the public host and scheme.
+
+### Form owners' accounts
+
+With a database, form owners sign in at `/account` (DNK-96). People who answer a form never
+sign in. Without `FIELDKIT_DATABASE_URL` the server serves forms as before and offers no sign-in.
+
+| Variable                                                            | Meaning                                                                                               |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `FIELDKIT_DATABASE_URL` or `_FILE`                                  | `postgres://…`; the tables are created or brought up to date when the server starts                   |
+| `FIELDKIT_AUTH_SECRET` or `_FILE`                                   | At least 32 random characters; session cookies are signed with it                                     |
+| `FIELDKIT_PUBLIC_URL`                                               | The address owners open, e.g. `https://forms.bank.example`; links in emails use it                    |
+| `FIELDKIT_SMTP_URL` or `_FILE`, `FIELDKIT_MAIL_FROM`                | The mail server (`smtp://` or `smtps://`) and sender of password resets and invitations               |
+| `FIELDKIT_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` (or `_FILE`) | The organisation's OpenID Connect provider; its redirect URI is `<public URL>/api/auth/callback/oidc` |
+| `FIELDKIT_OIDC_NAME`                                                | The provider's name on the sign-in button                                                             |
+
+An owner signs up with an email and a password (at least 12 characters, kept as an Argon2id
+hash) or through the provider, matched by its subject. Sign-in attempts are limited per address;
+a password reset link works once, for an hour, and ends the account's other sessions. A workspace
+has owners, who invite, change roles and remove members, and editors; each change is written to
+the `fieldkit_audit` table with who made it.
+
+### Building a form in the editor
+
+With a database, a workspace's owners and editors build forms at `/account` (DNK-97), without
+writing a JSON Schema: pages of questions (short or long text, number, email, date, yes or no, one
+choice, several choices), each with its wording and help in English and French, whether it is
+required, its limits and its choices. Pages, questions and choices are reordered by dragging, with
+the keyboard (space, arrows, space) or with their up and down buttons. The form's title, the
+screen shown once the answers are sent, and an optional colour of its own are set there too.
+
+The draft is saved as it changes, and kept on the device until the server has it. A preview shows
+the form as respondents see it, at a computer's or a phone's width. Publishing takes the draft as a
+new version at `/f/<address>`, with its link and the code to embed it on any HTTPS site; the draft
+stays private, and each publication is a new version. An address the server's own settings use
+stays theirs. A form from Donka Studio or another tool opens read-only. Each change is written to
+`fieldkit_audit` (`form.create`, `form.save`, `form.publish`, `form.delete`).
+
+| Route                                                         | Purpose                                                                          |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `GET`, `POST /api/workspaces/{workspace}/forms`               | The workspace's forms; a new one from `{ key, contract }`                        |
+| `GET`, `PUT`, `DELETE /api/workspaces/{workspace}/forms/{id}` | One form's draft; `PUT { contract, key? }` saves it, `409` when the key is taken |
+| `POST /api/workspaces/{workspace}/forms/{id}/publish`         | Publishes the draft as the next version; `422` lists what is missing             |
+
+### A form's responses
+
+Fieldkit keeps the responses to the forms built in its editor (DNK-98). A Donka form's
+submissions are followed up in Studio, and a form from a file sends them to its webhook. A
+workspace's members open them from the form:
+
+- a table, newest first, has a column for each question in the order the form asks them;
+- the table filters by the day responses came and searches by reference;
+- one response opens in full and can be deleted;
+- the CSV export takes what the filter shows.
+
+The export is UTF-8 with a byte order mark and a header row: `reference`, `received_at`,
+`version`, then each question's answer name. A list of choices is joined with `; `. A cell starting
+with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so a spreadsheet does not
+run it as a formula.
+
+Each form keeps its responses 12 months by default, and its editor sets 30 days to 10 years. The
+server deletes older ones when it starts, then every hour. Reading, opening, exporting and deleting
+responses are written to `fieldkit_audit` with who did it (`form.responses.list`,
+`form.response.read`, `form.responses.export`, `form.response.delete`).
+
+| Route                                                                       | Purpose                                                                                        |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `GET /api/workspaces/{workspace}/forms/{id}/responses`                      | `?from=YYYY-MM-DD&to=YYYY-MM-DD&reference=…&limit=&offset=` → `{ total, responses, contract }` |
+| `GET`, `DELETE /api/workspaces/{workspace}/forms/{id}/responses/{response}` | One response in full; deletes it                                                               |
+| `GET /api/workspaces/{workspace}/forms/{id}/responses.csv`                  | The CSV export, with the same filters                                                          |
+
+### XLSForm
+
+A form moves to and from [XLSForm](https://xlsform.org), the workbook KoboToolbox and ODK use
+(DNK-72). The forms list imports a `.xlsx` as a new draft; the editor, and the route for any form
+the server serves, a Donka release's included, export one.
+
+| XLSForm                                             | Fieldkit                                    |
+| --------------------------------------------------- | ------------------------------------------- |
+| `begin_group` … `end_group`                         | a page (a group inside a group joins it)    |
+| `text`, `text` with `appearance` `multiline`        | short text, long text                       |
+| `integer`, `decimal`                                | a number, whole numbers only or not         |
+| `date`                                              | a date                                      |
+| `select_one`, `select_multiple`                     | one choice, several choices                 |
+| `select_one` of exactly `yes` and `no`              | yes or no                                   |
+| `constraint` of simple bounds                       | smallest, largest, characters at least/most |
+| `label`, `hint` (`::English (en)`, `::French (fr)`) | the wording in both languages               |
+| `settings`: `form_title`, `form_id`                 | the title and, when free, the address       |
+
+Nothing is dropped silently. Every row, column or construct Fieldkit has no place for (a repeat,
+another question type, a `relevant` or `calculation`, a constraint it cannot read, another
+language) is listed after the import, with its sheet and row; a renamed answer name is listed too.
+An export lists what XLSForm has no place for (the last screen, the form's colour, personal-data
+marks) on a `fieldkit_unsupported` sheet. A Donka form's conditions go out as `relevant`.
+
+A workbook is at most 2 MB, and its files may unpack to 32 MB at most: each is unpacked with that
+cap before the workbook is read, whatever sizes the archive claims.
+
+| Route                                                | Purpose                                               |
+| ---------------------------------------------------- | ----------------------------------------------------- |
+| `POST /api/workspaces/{workspace}/forms/import`      | The `.xlsx` as the body → `201 { form, unsupported }` |
+| `GET /api/workspaces/{workspace}/forms/{id}/xlsform` | The draft as a workbook                               |
+| `GET /api/forms/{key}/xlsform`                       | A served form as a workbook                           |
+
+### Webhooks
+
+Each submission to a form with a webhook is posted there as JSON:
+`{ form, reference, submittedAt, answers, outcome }`, with `answers` nested as the contract
+describes them and `outcome` `null` for a form without a decision. The header
+`Fieldkit-Signature: t=<unix seconds>,v1=<hex>` carries an HMAC-SHA256 of `<t>.<body>` keyed with
+`FIELDKIT_WEBHOOK_SECRET`; recompute it and refuse a `t` older than a few minutes. A delivery that
+fails is retried after each wait of `FIELDKIT_WEBHOOK_RETRY_SECONDS`, every attempt is logged, and
+the respondent never waits for it. Deliveries under way are lost if the server stops; a form built
+in the editor keeps its responses in Fieldkit's own store.
 
 ## Development
 
@@ -24,5 +208,9 @@ the work is story DNK-93.
 pnpm install --frozen-lockfile
 pnpm test
 ```
+
+The accounts tests run against PostgreSQL when `FIELDKIT_TEST_DATABASE_URL` names a database they
+may empty; the browser journeys use `FIELDKIT_E2E_DATABASE_URL`
+(`postgres://fieldkit:fieldkit@127.0.0.1:5432/fieldkit_e2e` by default).
 
 See [AGENTS.md](AGENTS.md) for the checks to run before a pull request. Licensed under MIT.
