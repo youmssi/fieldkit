@@ -5,8 +5,9 @@
  * release (youmssi/donka, docs/artifact-format.md#input-contracts). Studio keeps presentation
  * hints beside the standard keywords under `x-donka`:
  *
- * - on a field: `label` and `help` as `{ "en": …, "fr": … }`, and `options`, a label per allowed
- *   value (`{ "public": { "en": "Public sector", "fr": "Secteur public" } }`);
+ * - on a field: `label` and `help` as `{ "en": …, "fr": … }`, `options`, a label per allowed
+ *   value (`{ "public": { "en": "Public sector", "fr": "Secteur public" } }`), and `widget`
+ *   (`"phone"` asks for a telephone number on a phone's keypad);
  * - on the root: `form.steps`, the order of questions as steps
  *   (`[{ "title": { "en": …, "fr": … }, "fields": ["applicant.age", …] }]`).
  *
@@ -39,6 +40,8 @@ export interface FormField {
   minLength?: number;
   maxLength?: number;
   format?: 'date' | 'email';
+  /** The `widget` hint, when it names a control the form draws: `phone` for a telephone number. */
+  widget?: 'phone';
   /** Allowed values with their labels; empty means any value of the type. */
   options: Option[];
   label: Texts;
@@ -127,6 +130,7 @@ function field(path: string, schema: Json, required: boolean): FormField | null 
     ...(number(schema.minLength) === undefined ? {} : { minLength: number(schema.minLength) }),
     ...(number(schema.maxLength) === undefined ? {} : { maxLength: number(schema.maxLength) }),
     ...(format ? { format } : {}),
+    ...(type === 'string' && hint.widget === 'phone' ? { widget: 'phone' as const } : {}),
     options,
     label: texts(hint.label ?? schema.title, leaf),
     help: texts(hint.help ?? schema.description),

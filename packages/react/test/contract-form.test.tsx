@@ -50,11 +50,11 @@ const contract = {
   },
 };
 
-describe('ContractForm', () => {
+describe('ContractForm in pages', () => {
   it('walks an applicant through the steps and sends the request the Runtime evaluates', async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();
-    render(<ContractForm form={selfService(readContract(contract))} locale="fr" onSubmit={onSubmit} />);
+    render(<ContractForm layout="pages" form={selfService(readContract(contract))} locale="fr" onSubmit={onSubmit} />);
 
     expect(screen.getByRole('heading', { name: 'Votre emploi' })).toBeVisible();
     expect(screen.getByText('Étape 1 sur 2')).toBeVisible();
@@ -80,7 +80,7 @@ describe('ContractForm', () => {
 
   it("keeps the applicant on a step until it passes the contract's checks, in their language", async () => {
     const user = userEvent.setup();
-    render(<ContractForm form={selfService(readContract(contract))} locale="en" onSubmit={vi.fn()} />);
+    render(<ContractForm layout="pages" form={selfService(readContract(contract))} locale="en" onSubmit={vi.fn()} />);
 
     await user.click(screen.getByRole('button', { name: 'Next' }));
     expect(screen.getByRole('heading', { name: 'Your job' })).toBeVisible();
@@ -108,6 +108,7 @@ describe('ContractForm', () => {
     const onAnswersChange = vi.fn();
     render(
       <ContractForm
+        layout="pages"
         form={readContract(contract)}
         locale="en"
         onSubmit={vi.fn()}
@@ -124,5 +125,78 @@ describe('ContractForm', () => {
 
     expect(screen.getByLabelText('Net monthly salary')).toHaveValue('250000');
     expect(onAnswersChange).toHaveBeenLastCalledWith({ sector: 'private', income: 250000, 'loan.amount': 5 });
+  });
+});
+
+describe('ContractForm, one question per screen', () => {
+  it('asks one question at a time and sends the request the Runtime evaluates', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    render(<ContractForm form={selfService(readContract(contract))} locale="fr" onSubmit={onSubmit} />);
+
+    expect(screen.getByRole('progressbar')).toHaveTextContent('Question 1 sur 4');
+    expect(screen.getByRole('group', { name: "Secteur d'activité" })).toBeVisible();
+    await user.click(screen.getByRole('radio', { name: /Secteur public/ }));
+    await user.click(screen.getByRole('button', { name: 'Suivant' }));
+
+    expect(screen.getByRole('progressbar')).toHaveTextContent('Question 2 sur 4');
+    await user.type(screen.getByRole('textbox'), '450 000{Enter}');
+    await screen.findByRole('group', { name: 'Montant' });
+    await user.type(screen.getByRole('textbox'), '2000000,5{Enter}');
+    await screen.findByRole('group', { name: 'Durée en mois' });
+    await user.type(screen.getByRole('textbox'), '24');
+    await user.click(screen.getByRole('button', { name: 'Voir mon résultat' }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(
+        { sector: 'public', income: 450000, loan: { amount: 2000000.5, months: 24 } },
+        { sector: 'public', income: 450000, 'loan.amount': 2000000.5, 'loan.months': 24 },
+      );
+    });
+  });
+
+  it("stays on a question until it passes the contract's checks, in the respondent's language", async () => {
+    const user = userEvent.setup();
+    render(<ContractForm form={selfService(readContract(contract))} locale="en" onSubmit={vi.fn()} />);
+
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByRole('group', { name: 'Sector' })).toBeVisible();
+    expect(screen.getByRole('alert')).toHaveTextContent('Answer this question.');
+
+    await user.click(screen.getByRole('radio', { name: /Private sector/ }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.type(screen.getByRole('textbox'), '-5');
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Enter 0 or more.');
+    });
+    expect(screen.getByRole('group', { name: 'Net monthly salary' })).toBeVisible();
+
+    // The problem follows each change until it is fixed.
+    await user.clear(screen.getByRole('textbox'));
+    await user.type(screen.getByRole('textbox'), '300000');
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByRole('group', { name: 'Amount' })).toBeVisible();
+  });
+
+  it('resumes at the first unanswered question, and lets an optional one be skipped', async () => {
+    const user = userEvent.setup();
+    render(
+      <ContractForm
+        form={readContract(contract)}
+        locale="en"
+        onSubmit={vi.fn()}
+        initialAnswers={{ sector: 'private', income: 250000 }}
+      />,
+    );
+
+    expect(screen.getByRole('progressbar')).toHaveTextContent('Question 3 of 5');
+    expect(screen.getByRole('group', { name: /^Phone/ })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Back' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Skip' }));
+    expect(await screen.findByRole('group', { name: 'Amount' })).toBeVisible();
   });
 });

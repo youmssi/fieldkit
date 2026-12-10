@@ -84,6 +84,25 @@ describe('readContract', () => {
     ]);
   });
 
+  it('asks for a telephone number when the contract names the phone widget', () => {
+    const form = readContract({
+      type: 'object',
+      properties: {
+        phone: { type: 'string', 'x-donka': { widget: 'phone' } },
+        count: { type: 'integer', 'x-donka': { widget: 'phone' } },
+        note: { type: 'string', 'x-donka': { widget: 'slider' } },
+      },
+    });
+    assert.deepEqual(
+      form.fields.map((field) => [field.path, field.widget]),
+      [
+        ['phone', 'phone'],
+        ['count', undefined],
+        ['note', undefined],
+      ],
+    );
+  });
+
   it('lists an optional field it cannot draw instead of dropping it', () => {
     const form = readContract({
       type: 'object',

@@ -1,5 +1,6 @@
 /** fieldkit-server's routes, as the page calls them. The page never talks to Donka or a webhook itself. */
 import type { Answers, Outcome, Problem, Texts } from '@donka/fieldkit-core';
+import type { Layout } from '@donka/fieldkit-react';
 
 export interface FormSummary {
   key: string;
@@ -41,6 +42,8 @@ export interface Served {
   selfService: boolean;
   /** Whether a decision answers the form (a Donka release), or the answers are only received. */
   decides: boolean;
+  /** How the form asks: one question per screen, or pages of questions. Chosen by the form's owner. */
+  layout: Layout;
 }
 
 export async function contract(key: string): Promise<Served> {

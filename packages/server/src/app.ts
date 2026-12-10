@@ -141,7 +141,7 @@ export function app({ config, runtime, webhooks, log, remote }: Dependencies) {
       const { contract } = await contractFor(setting);
       // A Donka release decides, and its page leaves out identifying fields as the server does.
       const donka = setting.source.kind === 'donka';
-      return context.json({ contract, selfService: donka, decides: donka });
+      return context.json({ contract, selfService: donka, decides: donka, layout: setting.layout });
     } catch (error) {
       log.warn('contract unavailable', { form: setting.key, error: String(error) });
       return context.json({ error: 'unavailable' }, 503);

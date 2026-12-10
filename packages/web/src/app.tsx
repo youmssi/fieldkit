@@ -1,5 +1,5 @@
 import { readContract, selfService, text, type Answers, type Form, type Locale } from '@donka/fieldkit-core';
-import { ContractForm } from '@donka/fieldkit-react';
+import { ContractForm, type Layout } from '@donka/fieldkit-react';
 import { Alert, AlertDescription } from '@donka/fieldkit-ui/components/alert';
 import { Badge } from '@donka/fieldkit-ui/components/badge';
 import { Button } from '@donka/fieldkit-ui/components/button';
@@ -85,7 +85,7 @@ function savedAnswers(key: string): Answers {
 type Screen =
   | { kind: 'loading' }
   | { kind: 'choose'; list: FormSummary[] }
-  | { kind: 'form'; summary: FormSummary; form: Form; decides: boolean }
+  | { kind: 'form'; summary: FormSummary; form: Form; decides: boolean; layout: Layout }
   | { kind: 'result'; result: Decided }
   | { kind: 'received'; reference: string }
   | { kind: 'unavailable' };
@@ -121,6 +121,7 @@ export function App() {
         summary,
         form: served.selfService ? selfService(form) : form,
         decides: served.decides,
+        layout: served.layout,
       });
     } catch {
       setScreen({ kind: 'unavailable' });
@@ -222,6 +223,7 @@ export function App() {
             form={screen.form}
             locale={locale}
             decides={screen.decides}
+            layout={screen.layout}
             initialAnswers={savedAnswers(screen.summary.key)}
             onAnswersChange={(answers) => {
               write(`fieldkit:answers:${screen.summary.key}`, JSON.stringify(answers));
