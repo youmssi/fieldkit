@@ -7,7 +7,7 @@
  * A draft is kept as the contract itself (draft-07 with `x-donka` hints), the one format every
  * form has: the editor reads it with `draftOf` and writes it with `contractOf`.
  */
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { draftOf, problemsOf } from '@donka/fieldkit-core';
 import type pg from 'pg';
@@ -51,7 +51,31 @@ create table if not exists fieldkit_brands (
   updated_by text
 );
 alter table fieldkit_responses add column if not exists consent jsonb;
+create table if not exists fieldkit_domains (
+  domain text primary key,
+  workspace text not null,
+  token text not null,
+  verified_at timestamptz,
+  created_at timestamptz not null default now(),
+  created_by text
+);
+create index if not exists fieldkit_domains_workspace on fieldkit_domains (workspace);
 `;
+
+/** A domain a workspace's portal answers on (DNK-99); `token` is what its DNS TXT record proves. */
+export interface Domain {
+  domain: string;
+  token: string;
+  verified: boolean;
+}
+
+/** A domain name an owner may add: lowercase labels and a top-level name in letters. */
+export const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/** Another workspace already added this domain. */
+export class DomainTaken extends Error {
+  override name = 'DomainTaken';
+}
 
 /** How long a form keeps its responses, in days: 12 months unless its owners choose otherwise. */
 export const RETENTION = { default: 365, min: 30, max: 3650 };
@@ -82,6 +106,7 @@ export interface StoredForm extends StoredSummary {
 
 export interface Published {
   id: string;
+  workspace: string;
   key: string;
   version: number;
   contract: Json;
@@ -222,11 +247,17 @@ export type Store = Awaited<ReturnType<typeof store>>;
 export async function store(pool: pg.Pool) {
   await pool.query(TABLES);
 
-  async function audit(actor: string, workspace: string, action: string, detail: Json): Promise<void> {
+  async function audit(
+    actor: string,
+    workspace: string,
+    action: string,
+    detail: Json,
+    area: 'form' | 'workspace' = 'form',
+  ): Promise<void> {
     await pool.query('insert into fieldkit_audit (actor, workspace, action, detail) values ($1, $2, $3, $4)', [
       actor,
       workspace,
-      `form.${action}`,
+      `${area}.${action}`,
       detail,
     ]);
   }
@@ -329,6 +360,64 @@ export async function store(pool: pg.Pool) {
       }
     },
 
+    async domains(workspace: string): Promise<Domain[]> {
+      const { rows } = await pool.query<{ domain: string; token: string; verified: boolean }>(
+        `select domain, token, verified_at is not null as verified from fieldkit_domains
+         where workspace = $1 order by created_at`,
+        [workspace],
+      );
+      return rows;
+    },
+
+    /** Adds a domain to prove; one another workspace has added is refused. */
+    async addDomain(workspace: string, actor: string, domain: string): Promise<Domain> {
+      const token = randomBytes(16).toString('hex');
+      try {
+        await pool.query(
+          'insert into fieldkit_domains (domain, workspace, token, created_by) values ($1, $2, $3, $4)',
+          [domain, workspace, token, actor],
+        );
+      } catch (error) {
+        if ((error as { code?: string }).code === '23505') {
+          throw new DomainTaken(domain);
+        }
+        throw error;
+      }
+      await audit(actor, workspace, 'domain.add', { domain }, 'workspace');
+      return { domain, token, verified: false };
+    },
+
+    async markVerified(workspace: string, actor: string, domain: string): Promise<boolean> {
+      const { rowCount } = await pool.query(
+        'update fieldkit_domains set verified_at = coalesce(verified_at, now()) where workspace = $1 and domain = $2',
+        [workspace, domain],
+      );
+      if ((rowCount ?? 0) > 0) {
+        await audit(actor, workspace, 'domain.verify', { domain }, 'workspace');
+      }
+      return (rowCount ?? 0) > 0;
+    },
+
+    async removeDomain(workspace: string, actor: string, domain: string): Promise<boolean> {
+      const { rowCount } = await pool.query('delete from fieldkit_domains where workspace = $1 and domain = $2', [
+        workspace,
+        domain,
+      ]);
+      if ((rowCount ?? 0) > 0) {
+        await audit(actor, workspace, 'domain.remove', { domain }, 'workspace');
+      }
+      return (rowCount ?? 0) > 0;
+    },
+
+    /** The workspace whose portal a proven domain shows; `null` for any other domain. */
+    async portalOf(domain: string): Promise<string | null> {
+      const { rows } = await pool.query<{ workspace: string }>(
+        'select workspace from fieldkit_domains where domain = $1 and verified_at is not null',
+        [domain],
+      );
+      return rows[0]?.workspace ?? null;
+    },
+
     async list(workspace: string): Promise<StoredSummary[]> {
       const { rows } = await pool.query<Row>(`${SELECT} where f.workspace = $1 order by f.updated_at desc`, [
         workspace,
@@ -427,7 +516,7 @@ export async function store(pool: pg.Pool) {
     /** The latest published version of each form, for the public page. */
     async published(): Promise<Published[]> {
       const { rows } = await pool.query<Published>(
-        `select distinct on (f.id) f.id, f.key, v.version, v.contract
+        `select distinct on (f.id) f.id, f.workspace, f.key, v.version, v.contract
          from fieldkit_forms f join fieldkit_form_versions v on v.form = f.id
          order by f.id, v.version desc`,
       );

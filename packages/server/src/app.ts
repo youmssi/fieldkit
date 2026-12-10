@@ -19,6 +19,7 @@ import {
   type Answers,
 } from '@donka/fieldkit-core';
 import { randomBytes } from 'node:crypto';
+import dns from 'node:dns/promises';
 
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -32,7 +33,17 @@ import { servePage } from './page.ts';
 import { EMBED_SCRIPT, NOT_FOUND_PAGE, publicAddress, qrSvg } from './portal.ts';
 import { RuntimeRefused, RuntimeUnavailable, type Runtime } from './runtime.ts';
 import { responsesCsv } from './csv.ts';
-import { DraftRefused, FORM_KEY, KeyTaken, type Consent, type ResponseFilter, type Store } from './stored.ts';
+import {
+  DOMAIN,
+  DomainTaken,
+  DraftRefused,
+  FORM_KEY,
+  KeyTaken,
+  type Consent,
+  type Domain,
+  type ResponseFilter,
+  type Store,
+} from './stored.ts';
 import type { Webhooks } from './webhooks.ts';
 import { readXlsForm, WorkbookRefused, writeXlsForm, XLSX_MAX_BYTES } from './xlsx.ts';
 
@@ -54,6 +65,13 @@ export interface Dependencies {
   stored?: Store | null;
   /** The address of the connection the request came on (the adapter's socket). */
   remote: (context: Context) => string | undefined;
+  /** Reads a domain's TXT records, to prove an owner's domain (DNK-99). */
+  resolveTxt?: (name: string) => Promise<string[][]>;
+}
+
+/** The DNS TXT record that proves a domain: its name, and the value it must hold. */
+export function proofOf(domain: string, token: string): { name: string; value: string } {
+  return { name: `_fieldkit.${domain}`, value: `fieldkit-verify=${token}` };
 }
 
 type Json = Record<string, unknown>;
@@ -91,8 +109,18 @@ export function keyOf(decision: string): string {
     .slice(0, 63);
 }
 
-export function app({ config, runtime, webhooks, log, remote, accounts = null, stored = null }: Dependencies) {
-  const server = new Hono();
+export function app({
+  config,
+  runtime,
+  webhooks,
+  log,
+  remote,
+  accounts = null,
+  stored = null,
+  resolveTxt = (name) => dns.resolveTxt(name),
+}: Dependencies) {
+  // `portal`: the workspace whose own domain the request names, or `null` (DNK-99).
+  const server = new Hono<{ Variables: { portal: string | null } }>();
   const budget = limiter(config.rateLimit);
 
   /**
@@ -100,13 +128,17 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
    * The Runtime's rules document is cached, so this follows Studio within the contract's time
    * to live. A decision already set by hand keeps its own key and settings.
    */
-  async function settings(): Promise<FormSetting[]> {
-    const listed = await configured();
+  async function settings(portal: string | null = null): Promise<FormSetting[]> {
+    // On a workspace's own domain, only that workspace's published forms.
+    const listed = portal === null ? await configured() : [];
     const taken = new Set(listed.map((form) => form.key));
     // Then the forms published from the editor; one whose key the settings took is not served.
     if (stored !== null) {
       try {
         for (const form of await stored.published()) {
+          if (portal !== null && form.workspace !== portal) {
+            continue;
+          }
           if (taken.has(form.key)) {
             log.warn('editor form skipped: its key is taken', { key: form.key });
             continue;
@@ -177,8 +209,8 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
     return listed;
   }
 
-  async function find(key: string): Promise<FormSetting | undefined> {
-    return (await settings()).find((form) => form.key === key);
+  async function find(key: string, portal: string | null = null): Promise<FormSetting | undefined> {
+    return (await settings(portal)).find((form) => form.key === key);
   }
 
   server.use(async (context, next) => {
@@ -204,11 +236,36 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
 
   server.get('/api/health', (context) => context.json({ status: 'ok' }));
 
-  // The portal answers only on its own domains; health checks come from inside, by address.
+  /** The workspace whose proven domain this is, when owners add their own domains. */
+  async function portalOf(host: string): Promise<string | null> {
+    if (config.customDomains === null || stored === null) {
+      return null;
+    }
+    try {
+      return await stored.portalOf(host);
+    } catch (error) {
+      log.warn('domains unavailable', { error: String(error) });
+      return null;
+    }
+  }
+
+  // Caddy's on-demand TLS asks before it obtains a certificate: only for the portal's own
+  // domains and the domains owners have proven. Asked from inside, like health checks.
+  server.get('/api/tls/ask', async (context) => {
+    const domain = (context.req.query('domain') ?? '').toLowerCase();
+    const served = config.publicHosts.includes(domain) || (await portalOf(domain)) !== null;
+    return served ? context.body(null, 200) : context.body(null, 404);
+  });
+
+  // The portal answers only on its own domains and those owners proved; health checks come
+  // from inside, by address.
   server.use(async (context, next) => {
-    if (config.publicHosts.length > 0 && !config.publicHosts.includes(addressOf(context).host)) {
+    const { host } = addressOf(context);
+    const portal = await portalOf(host);
+    if (portal === null && config.publicHosts.length > 0 && !config.publicHosts.includes(host)) {
       return context.html(NOT_FOUND_PAGE, 404);
     }
+    context.set('portal', portal);
     await next();
   });
 
@@ -502,6 +559,85 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
     return context.body(null, 204);
   });
 
+  // A workspace's own domains (DNK-99): its owners add one, prove it with a DNS TXT record,
+  // and point it at Fieldkit; Caddy then obtains its certificate through `/api/tls/ask`.
+  async function domainOwner(context: Context): Promise<{ user: string; workspace: string; store: Store } | Response> {
+    if (config.customDomains === null) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    return (await member.store.isOwner(member.workspace, member.user))
+      ? member
+      : context.json({ error: 'forbidden' }, 403);
+  }
+
+  function domainView(domain: Domain) {
+    return { domain: domain.domain, verified: domain.verified, proof: proofOf(domain.domain, domain.token) };
+  }
+
+  server.get('/api/workspaces/:workspace/domains', async (context) => {
+    const owner = await domainOwner(context);
+    if (owner instanceof Response) {
+      return owner;
+    }
+    return context.json({
+      target: config.customDomains?.target ?? null,
+      domains: (await owner.store.domains(owner.workspace)).map(domainView),
+    });
+  });
+
+  server.post('/api/workspaces/:workspace/domains', editorBody, async (context) => {
+    const owner = await domainOwner(context);
+    if (owner instanceof Response) {
+      return owner;
+    }
+    const body = await bodyOf(context);
+    const domain = typeof body?.domain === 'string' ? body.domain.trim().toLowerCase().replace(/\.$/, '') : '';
+    if (!DOMAIN.test(domain) || config.publicHosts.includes(domain) || domain === config.customDomains?.target) {
+      return context.json({ error: 'invalid_domain' }, 400);
+    }
+    try {
+      return context.json(domainView(await owner.store.addDomain(owner.workspace, owner.user, domain)), 201);
+    } catch (error) {
+      if (error instanceof DomainTaken) {
+        return context.json({ error: 'domain_taken' }, 409);
+      }
+      throw error;
+    }
+  });
+
+  server.post('/api/workspaces/:workspace/domains/:domain/verify', async (context) => {
+    const owner = await domainOwner(context);
+    if (owner instanceof Response) {
+      return owner;
+    }
+    const found = (await owner.store.domains(owner.workspace)).find(
+      (domain) => domain.domain === context.req.param('domain'),
+    );
+    if (found === undefined) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    const proof = proofOf(found.domain, found.token);
+    const records = await resolveTxt(proof.name).catch(() => []);
+    if (!records.some((parts) => parts.join('') === proof.value)) {
+      return context.json({ error: 'not_proven', proof }, 422);
+    }
+    await owner.store.markVerified(owner.workspace, owner.user, found.domain);
+    return context.json(domainView({ ...found, verified: true }));
+  });
+
+  server.delete('/api/workspaces/:workspace/domains/:domain', async (context) => {
+    const owner = await domainOwner(context);
+    if (owner instanceof Response) {
+      return owner;
+    }
+    const removed = await owner.store.removeDomain(owner.workspace, owner.user, context.req.param('domain'));
+    return removed ? context.body(null, 204) : context.json({ error: 'not_found' }, 404);
+  });
+
   // A form's responses (DNK-98): read, opened one by one, deleted, exported; each is audited.
   const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -648,8 +784,23 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
   const css = brandCss(config.brand);
   const installation = { brand: config.brand, logo: config.logo, css };
 
-  async function brandFor(form: string | undefined): Promise<typeof installation & { query: string }> {
-    const kept = form === undefined || stored === null ? null : await stored.brandOfForm(form);
+  // On a workspace's own domain (DNK-99) the whole portal wears the workspace's brand.
+  async function brandFor(
+    form: string | undefined,
+    portal: string | null,
+  ): Promise<typeof installation & { query: string }> {
+    if (stored === null) {
+      return { ...installation, query: '' };
+    }
+    if (portal !== null) {
+      const kept = await stored.brand(portal);
+      if (kept === null) {
+        return { ...installation, query: '' };
+      }
+      const brand = readBrand(kept.brand);
+      return { brand, logo: kept.logo, css: brandCss(brand), query: '' };
+    }
+    const kept = form === undefined ? null : await stored.brandOfForm(form);
     if (kept === null || form === undefined) {
       return { ...installation, query: '' };
     }
@@ -658,7 +809,7 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
   }
 
   server.get('/api/brand', async (context) => {
-    const { brand, logo, query } = await brandFor(context.req.query('form'));
+    const { brand, logo, query } = await brandFor(context.req.query('form'), context.get('portal'));
     context.header('Cache-Control', 'public, max-age=60');
     return context.json({
       name: brand.name,
@@ -669,12 +820,12 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
     });
   });
   server.get('/brand.css', async (context) => {
-    const { css: theme } = await brandFor(context.req.query('form'));
+    const { css: theme } = await brandFor(context.req.query('form'), context.get('portal'));
     context.header('Cache-Control', 'public, max-age=60');
     return context.body(theme, 200, { 'Content-Type': 'text/css; charset=utf-8' });
   });
   server.get('/brand/logo', async (context) => {
-    const { logo } = await brandFor(context.req.query('form'));
+    const { logo } = await brandFor(context.req.query('form'), context.get('portal'));
     if (logo === null) {
       return context.json({ error: 'not_found' }, 404);
     }
@@ -700,7 +851,7 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
 
   server.get('/api/forms', async (context) => {
     const listed = [];
-    for (const setting of await settings()) {
+    for (const setting of await settings(context.get('portal'))) {
       try {
         const { contract } = await contractFor(setting);
         const hints = isObject(contract['x-donka']) ? contract['x-donka'] : {};
@@ -715,7 +866,7 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
   });
 
   server.get('/api/forms/:key/contract', async (context) => {
-    const setting = await find(context.req.param('key'));
+    const setting = await find(context.req.param('key'), context.get('portal'));
     if (!setting) {
       return context.json({ error: 'not_found' }, 404);
     }
@@ -738,7 +889,7 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
 
   // Any form served here as an XLSForm, a Donka release's included, for KoboToolbox or ODK.
   server.get('/api/forms/:key/xlsform', async (context) => {
-    const setting = await find(context.req.param('key'));
+    const setting = await find(context.req.param('key'), context.get('portal'));
     if (!setting) {
       return context.json({ error: 'not_found' }, 404);
     }
@@ -754,7 +905,7 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
 
   // The form's direct link as a QR code, on the domain the request names.
   server.get('/api/forms/:key/qr.svg', async (context) => {
-    const setting = await find(context.req.param('key'));
+    const setting = await find(context.req.param('key'), context.get('portal'));
     if (!setting) {
       return context.json({ error: 'not_found' }, 404);
     }
@@ -767,7 +918,7 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null, s
     '/api/forms/:key/submissions',
     bodyLimit({ maxSize: 16 * 1024, onError: (context) => context.json({ error: 'too_large' }, 413) }),
     async (context) => {
-      const setting = await find(context.req.param('key'));
+      const setting = await find(context.req.param('key'), context.get('portal'));
       if (!setting) {
         return context.json({ error: 'not_found' }, 404);
       }

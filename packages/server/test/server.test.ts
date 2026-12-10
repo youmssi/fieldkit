@@ -94,6 +94,7 @@ const config: Config = {
   logo: null,
   portal: { headline: null, consent: null },
   publicHosts: [],
+  customDomains: null,
   host: '127.0.0.1',
   port: 8070,
   rateLimit: 3,
@@ -645,6 +646,32 @@ describe('loadConfig', () => {
     FIELDKIT_RUNTIME_TOKEN: 'dnk_rt_x',
     FIELDKIT_FORMS: '[{"key":"salary-loan","project":"credit","decision":"salary.json"}]',
   };
+
+  it('turns on owners’ own domains with a target, which needs the accounts database (DNK-99)', () => {
+    assert.equal(loadConfig(env).customDomains, null);
+    assert.throws(
+      () => loadConfig({ ...env, FIELDKIT_CUSTOM_DOMAINS_TARGET: 'portals.fieldkit.example' }),
+      /FIELDKIT_CUSTOM_DOMAINS_TARGET: needs FIELDKIT_DATABASE_URL/,
+    );
+    const hosted = {
+      ...env,
+      FIELDKIT_DATABASE_URL: 'postgres://fieldkit@db/fieldkit',
+      FIELDKIT_AUTH_SECRET: 'a-secret-that-is-long-enough-for-sessions',
+      FIELDKIT_PUBLIC_URL: 'https://forms.example.org',
+      FIELDKIT_SMTP_URL: 'smtp://mail:25',
+      FIELDKIT_MAIL_FROM: 'forms@example.org',
+    };
+    assert.deepEqual(
+      loadConfig({ ...hosted, FIELDKIT_CUSTOM_DOMAINS_TARGET: 'Portals.Fieldkit.Example' }).customDomains,
+      {
+        target: 'portals.fieldkit.example',
+      },
+    );
+    assert.throws(
+      () => loadConfig({ ...hosted, FIELDKIT_CUSTOM_DOMAINS_TARGET: 'portals.example:443' }),
+      /FIELDKIT_CUSTOM_DOMAINS_TARGET: "portals.example:443" is not a domain name/,
+    );
+  });
 
   it('reads the settings with safe defaults: localhost, 20 submissions a minute', () => {
     const loaded = loadConfig(env);
