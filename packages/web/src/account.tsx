@@ -1,7 +1,7 @@
 /**
  * The form owner's side of Fieldkit (DNK-96): sign up, sign in with a password or the
- * organisation's provider, reset a forgotten password, accept an invitation, and manage the
- * workspace's members. People who answer a form never come here.
+ * organisation's provider, reset a forgotten password, accept an invitation, manage the
+ * workspace's members, and build its forms (DNK-97). People who answer a form never come here.
  */
 import { text, type Locale } from '@donka/fieldkit-core';
 import { Alert, AlertDescription } from '@donka/fieldkit-ui/components/alert';
@@ -18,6 +18,7 @@ import { organizationClient } from 'better-auth/client/plugins';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { applyAppearance, brand, FIELDKIT, type BrandSummary } from './brand.ts';
+import { FormEditor, FormsList } from './editor.tsx';
 
 export const auth = createAuthClient({ basePath: '/api/auth', plugins: [organizationClient()] });
 
@@ -160,7 +161,8 @@ export type AccountRoute =
   | { kind: 'sign-up'; next: string }
   | { kind: 'forgot' }
   | { kind: 'reset'; token: string; expired: boolean }
-  | { kind: 'invitation'; id: string };
+  | { kind: 'invitation'; id: string }
+  | { kind: 'form'; workspace: string; id: string };
 
 /** Where to go after signing in: only a page of this area, never another site. */
 function nextOf(search: URLSearchParams): string {
@@ -173,6 +175,10 @@ export function accountRouteOf(path: string, query: string): AccountRoute {
   const invitation = /^\/account\/invitation\/([A-Za-z0-9_-]+)\/?$/.exec(path);
   if (invitation?.[1] !== undefined) {
     return { kind: 'invitation', id: invitation[1] };
+  }
+  const form = /^\/account\/workspaces\/([A-Za-z0-9_-]+)\/forms\/([A-Za-z0-9_-]+)\/?$/.exec(path);
+  if (form?.[1] !== undefined && form[2] !== undefined) {
+    return { kind: 'form', workspace: form[1], id: form[2] };
   }
   switch (path.replace(/\/+$/, '')) {
     case '/account/sign-in':
@@ -292,12 +298,16 @@ export function Account() {
     body = null;
   } else if (route.kind === 'invitation') {
     body = <Invitation words={words} id={route.id} />;
+  } else if (route.kind === 'form') {
+    body = <FormEditor workspace={route.workspace} id={route.id} locale={locale} />;
   } else {
-    body = <Home words={words} session={session} />;
+    body = <Home words={words} session={session} locale={locale} />;
   }
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col gap-8 px-4 py-8 sm:py-12">
+    <main
+      className={`mx-auto flex min-h-screen w-full flex-col gap-8 px-4 py-8 sm:py-12 ${route.kind === 'form' ? 'max-w-6xl' : 'max-w-2xl'}`}
+    >
       <header className="flex items-center justify-between gap-4">
         <a href="/account" className="flex min-w-0 items-center gap-3">
           {identity.logo ? <img src={identity.logo} alt="" className="h-9 w-auto max-w-40 object-contain" /> : null}
@@ -734,7 +744,7 @@ function slugOf(name: string): string {
   return `${base || 'workspace'}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function Home({ words, session }: { words: Words; session: Session }) {
+function Home({ words, session, locale }: { words: Words; session: Session; locale: Locale }) {
   const [workspace, setWorkspace] = useState<Workspace | null | undefined>(undefined);
   const [notice, setNotice] = useState<{ text: string; tone: 'status' | 'alert' } | null>(null);
 
@@ -783,6 +793,8 @@ function Home({ words, session }: { words: Words; session: Session }) {
         <p className="text-sm text-muted-foreground">{words.signedInAs(session.user.email)}</p>
       </div>
       {notice ? <Notice tone={notice.tone}>{notice.text}</Notice> : null}
+
+      <FormsList workspace={workspace.id} locale={locale} />
 
       <div className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold">{words.members}</h2>

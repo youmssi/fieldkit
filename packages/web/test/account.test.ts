@@ -18,6 +18,12 @@ describe('the account area’s addresses (DNK-96)', () => {
       expired: true,
     });
     expect(accountRouteOf('/account/invitation/Ab_9-x', '')).toEqual({ kind: 'invitation', id: 'Ab_9-x' });
+    expect(accountRouteOf('/account/workspaces/w1/forms/f-2', '')).toEqual({
+      kind: 'form',
+      workspace: 'w1',
+      id: 'f-2',
+    });
+    expect(accountRouteOf('/account/workspaces/w1/forms/../x', '')).toEqual({ kind: 'home' });
   });
 
   it('never sends someone who signs in to another site', () => {

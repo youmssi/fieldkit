@@ -17,10 +17,10 @@ import {
   QuestionnaireTitle,
 } from '@donka/fieldkit-ui/components/questionnaire';
 import { useSelector } from '@tanstack/react-form';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type KeyboardEvent } from 'react';
 
 import { MESSAGES, problemMessage } from './messages.ts';
-import { choicesOf, firstProblem, inputOf, parseAnswer, validators } from './model.ts';
+import { choicesOf, firstProblem, inputOf, parseAnswer, toggled, validators } from './model.ts';
 import type { ContractModel } from './model.ts';
 import type { LayoutProps } from './pages.tsx';
 
@@ -159,7 +159,12 @@ function Question({ model, field, locale }: QuestionProps) {
           }
         };
         return (
-          <QuestionnaireItem name={field.path} required={field.required} invalid={problem !== undefined}>
+          <QuestionnaireItem
+            name={field.path}
+            required={field.required}
+            multiple={field.multiple === true}
+            invalid={problem !== undefined}
+          >
             <QuestionnaireTitle className="flex flex-wrap items-baseline gap-x-2 text-2xl font-semibold tracking-tight">
               {text(field.label, locale)}
               {field.required ? null : (
@@ -174,9 +179,15 @@ function Question({ model, field, locale }: QuestionProps) {
                     key={String(choice.value)}
                     value={String(position)}
                     className="min-h-12 text-base"
-                    checked={value === choice.value}
-                    onChange={() => {
-                      change(choice.value);
+                    checked={
+                      Array.isArray(value) ? value.includes(choice.value as string | number) : value === choice.value
+                    }
+                    onChange={(event) => {
+                      change(
+                        field.multiple === true
+                          ? toggled(value, choice.value as string | number, event.target.checked)
+                          : choice.value,
+                      );
                     }}
                   >
                     {choice.label}
@@ -184,7 +195,7 @@ function Question({ model, field, locale }: QuestionProps) {
                 ))}
               </QuestionnaireChoices>
             ) : (
-              <TypedAnswer field={field} value={value} onChange={change} />
+              <TypedAnswer field={field} label={text(field.label, locale)} value={value} onChange={change} />
             )}
             <QuestionnaireError>
               {problem
@@ -200,21 +211,36 @@ function Question({ model, field, locale }: QuestionProps) {
   );
 }
 
+/** In a long text, Enter starts a new line; Ctrl or Cmd with Enter still moves on. */
+function newLine(event: KeyboardEvent<HTMLTextAreaElement>) {
+  if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey) {
+    event.stopPropagation();
+  }
+}
+
 /** A typed answer. A number keeps what was typed (`1,` on the way to `1,5`) while its value is parsed. */
 function TypedAnswer({
   field,
+  label,
   value,
   onChange,
 }: {
   field: FormField;
+  /** The question, so the answer's box is named after it, as its legend names the group. */
+  label: string;
   value: Answer | undefined;
   onChange: (value: Answer | undefined) => void;
 }) {
   const [raw, setRaw] = useState(value === undefined ? '' : String(value));
   return (
     <QuestionnaireInput
-      className="h-12 text-base md:text-base"
-      {...inputOf(field)}
+      className={
+        field.widget === 'long'
+          ? 'h-auto min-h-32 rounded-2xl py-3 text-base sm:min-h-32 md:text-base'
+          : 'h-12 text-base md:text-base'
+      }
+      aria-label={label}
+      {...(field.widget === 'long' ? { render: <textarea rows={5} onKeyDown={newLine} /> } : inputOf(field))}
       value={raw}
       onChange={(event) => {
         setRaw(event.target.value);

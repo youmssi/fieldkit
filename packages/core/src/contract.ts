@@ -40,8 +40,13 @@ export interface FormField {
   minLength?: number;
   maxLength?: number;
   format?: 'date' | 'email';
-  /** The `widget` hint, when it names a control the form draws: `phone` for a telephone number. */
-  widget?: 'phone';
+  /**
+   * The `widget` hint, when it names a control the form draws: `phone` for a telephone number,
+   * `long` for several lines of text (DNK-97).
+   */
+  widget?: 'phone' | 'long';
+  /** A multiple choice (DNK-97): the answer is a list of `options`' values, `type` is theirs. */
+  multiple?: boolean;
   /** Allowed values with their labels; empty means any value of the type. */
   options: Option[];
   label: Texts;
@@ -128,6 +133,15 @@ function condition(value: unknown): Condition | undefined {
 }
 
 function field(path: string, schema: Json, required: boolean): FormField | null {
+  // A multiple choice is a list of distinct allowed values; it is drawn like a single choice.
+  if (schema.type === 'array') {
+    const items = schema.items;
+    if (!isObject(items) || !Array.isArray(items.enum) || items.enum.length === 0) {
+      return null;
+    }
+    const one = field(path, { ...items, [HINTS]: schema[HINTS] }, required);
+    return one === null ? null : { ...one, multiple: true };
+  }
   const type = schema.type;
   if (typeof type !== 'string' || !SCALARS.has(type)) {
     return null;
@@ -155,7 +169,7 @@ function field(path: string, schema: Json, required: boolean): FormField | null 
     ...(number(schema.minLength) === undefined ? {} : { minLength: number(schema.minLength) }),
     ...(number(schema.maxLength) === undefined ? {} : { maxLength: number(schema.maxLength) }),
     ...(format ? { format } : {}),
-    ...(type === 'string' && hint.widget === 'phone' ? { widget: 'phone' as const } : {}),
+    ...(type === 'string' && (hint.widget === 'phone' || hint.widget === 'long') ? { widget: hint.widget } : {}),
     options,
     label: texts(hint.label ?? schema.title, leaf),
     help: texts(hint.help ?? schema.description),
@@ -307,4 +321,36 @@ export function catalogueOf(contract: unknown): Catalogue | null {
     summary: texts(entry.summary),
     ...(minutes !== undefined && minutes > 0 ? { minutes } : {}),
   };
+}
+
+/** The screen shown with the reference once a form without a decision is sent (DNK-97). */
+export interface Ending {
+  title: Texts;
+  text: Texts;
+}
+
+function formHints(contract: unknown): Json {
+  const form = isObject(contract) ? hints(contract).form : undefined;
+  return isObject(form) ? form : {};
+}
+
+/** The form's title from `x-donka.form.title`, or `null`. */
+export function titleOf(contract: unknown): Texts | null {
+  const title = formHints(contract).title;
+  return title === undefined ? null : texts(title);
+}
+
+/** The form's ending from `x-donka.form.ending`, or `null` for the page's own thanks. */
+export function endingOf(contract: unknown): Ending | null {
+  const ending = formHints(contract).ending;
+  return isObject(ending) ? { title: texts(ending.title), text: texts(ending.text) } : null;
+}
+
+const COLOUR = /^#[0-9a-f]{6}$/i;
+
+/** The form's own colour from `x-donka.form.theme.primary`, or `null` for the brand's. */
+export function colourOf(contract: unknown): string | null {
+  const theme = formHints(contract).theme;
+  const primary = isObject(theme) ? theme.primary : undefined;
+  return typeof primary === 'string' && COLOUR.test(primary) ? primary.toLowerCase() : null;
 }

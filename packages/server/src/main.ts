@@ -7,6 +7,7 @@ import { accounts, smtpMailer } from './accounts.ts';
 import { app } from './app.ts';
 import { ConfigError, loadConfig } from './config.ts';
 import { runtime } from './runtime.ts';
+import { store } from './stored.ts';
 import { webhooks } from './webhooks.ts';
 
 function line(level: string, message: string, fields: Record<string, unknown> = {}): void {
@@ -28,6 +29,7 @@ try {
     config.accounts === null ? null : await accounts(config.accounts, smtpMailer(config.accounts.mail), log);
   const server = app({
     accounts: signIn,
+    stored: signIn === null ? null : await store(signIn.pool),
     config,
     runtime:
       config.runtime === null

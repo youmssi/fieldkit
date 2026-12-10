@@ -36,6 +36,9 @@ function valueAt(values: unknown, path: string): Answer | undefined {
     }
     node = (node as Record<string, unknown>)[segment];
   }
+  if (Array.isArray(node)) {
+    return node.filter((item): item is string | number => typeof item === 'string' || typeof item === 'number');
+  }
   return typeof node === 'string' || typeof node === 'number' || typeof node === 'boolean' ? node : undefined;
 }
 
@@ -113,8 +116,15 @@ export function firstProblem(errors: unknown[]): Problem | undefined {
 }
 
 export interface Choice {
-  value: Answer;
+  value: string | number | boolean;
   label: string;
+}
+
+/** A multiple choice's answer with `value` ticked or unticked; nothing once none is left. */
+export function toggled(answer: Answer | undefined, value: string | number, on: boolean): Answer | undefined {
+  const chosen = Array.isArray(answer) ? answer.filter((item) => item !== value) : [];
+  const next = on ? [...chosen, value] : chosen;
+  return next.length === 0 ? undefined : next;
 }
 
 /** The answers a field allows: yes or no, or the contract's allowed values; empty for a typed answer. */
@@ -130,6 +140,9 @@ export function choicesOf(field: FormField, locale: Locale): Choice[] {
 
 /** An answer as the respondent reads it back: the choice's label, yes or no, or what was typed. */
 export function answerText(field: FormField, value: Answer, locale: Locale): string {
+  if (Array.isArray(value)) {
+    return value.map((one) => answerText(field, one, locale)).join(', ');
+  }
   const choice = choicesOf(field, locale).find((item) => item.value === value);
   if (choice) {
     return choice.label;
