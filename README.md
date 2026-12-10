@@ -53,6 +53,8 @@ never asked, and the answers to questions no longer asked are left out of what i
 | `FIELDKIT_LISTEN`                                           | Address and port                                                                                                                                                                                                                                                                                                                                                                                | `127.0.0.1:8070`           |
 | `FIELDKIT_RATE_LIMIT`                                       | Submissions per client per minute                                                                                                                                                                                                                                                                                                                                                               | `20`                       |
 | `FIELDKIT_TRUSTED_PROXIES`                                  | Proxies whose `X-Forwarded-For` names the client, comma-separated                                                                                                                                                                                                                                                                                                                               | none                       |
+| `FIELDKIT_PORTAL`                                           | `{"headline":{"en":"…","fr":"…"},"consent":{"en":"…","fr":"…"}}`: the portal's title, and the consent an applicant accepts before starting; no consent is asked when it is unset                                                                                                                                                                                                                | none                       |
+| `FIELDKIT_PUBLIC_HOSTS`                                     | The domains the portal answers on, comma-separated (`forms.bank.example`); any other host gets a "no form here" page                                                                                                                                                                                                                                                                            | any host                   |
 | `FIELDKIT_CONTRACT_TTL_SECONDS`                             | How long a Donka contract is reused before it is read again                                                                                                                                                                                                                                                                                                                                     | `60`                       |
 | `FIELDKIT_RUNTIME_TIMEOUT_SECONDS`                          | Timeout for each Runtime call and webhook attempt                                                                                                                                                                                                                                                                                                                                               | `10`                       |
 
@@ -61,7 +63,31 @@ never asked, and the answers to questions no longer asked are left out of what i
 | `GET /api/health`                   | Liveness                                                                                                                                                                                                                  |
 | `GET /api/forms`                    | The forms, with their title                                                                                                                                                                                               |
 | `GET /api/forms/{key}/contract`     | `{ contract, selfService, decides }`: the form's contract, whether its page leaves out identifying fields, and whether a decision answers it                                                                              |
+| `GET /api/forms/{key}/qr.svg`       | A QR code of the form's direct link, `https://<portal>/f/{key}`                                                                                                                                                           |
+| `GET /embed.js`                     | Sizes an embedded form's frame to its content                                                                                                                                                                             |
 | `POST /api/forms/{key}/submissions` | `{ "answers": { "path": value } }` → `{ reference }`, plus `outcome, text, documents` for a Donka form; `422` names the answers the contract refuses, `429` carries `Retry-After`, `503` means the Runtime is unavailable |
+
+### Sharing a form
+
+Each form has its own address, `https://<portal>/f/{key}`, shown with a QR code on the form's
+first screen. A form entry in `FIELDKIT_FORMS` (or a catalogue) may add:
+
+- `"closed": true`, or `"closed": {"en":"…","fr":"…"}`: the form still shows, says it no longer
+  takes answers, and the server refuses its submissions with `410`;
+- `"embed": ["https://www.bank.example"]`: the sites allowed to show the form in a frame. Paste on
+  such a site:
+
+```html
+<iframe
+  data-fieldkit
+  src="https://forms.bank.example/f/contact?embed"
+  title="Contact"
+  style="width:100%;border:0"
+></iframe>
+<script src="https://forms.bank.example/embed.js" async></script>
+```
+
+Behind a proxy, list it in `FIELDKIT_TRUSTED_PROXIES` so the links use the public host and scheme.
 
 ### Webhooks
 

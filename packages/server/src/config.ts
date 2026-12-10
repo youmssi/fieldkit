@@ -35,6 +35,22 @@ export interface FormSetting {
   webhook: string | null;
   /** How the public page asks: one question per screen (the default) or pages of questions. */
   layout: Layout;
+  /** The message shown instead of the questions once the form is closed; `null` while it is open. */
+  closed: Texts | null;
+  /** Sites allowed to show the form in an iframe (`frame-ancestors`); none by default. */
+  embed: string[];
+}
+
+export interface Texts {
+  en: string;
+  fr: string;
+}
+
+/** What the portal says around its forms: the organisation's headline, and the consent a respondent gives. */
+export interface Portal {
+  headline: Texts | null;
+  /** Shown on each form's page with a box to tick before the questions; `null` asks for none. */
+  consent: Texts | null;
 }
 
 /**
@@ -45,6 +61,8 @@ export interface CatalogueSetting {
   project: string;
   webhook: string | null;
   layout: Layout;
+  closed: Texts | null;
+  embed: string[];
 }
 
 export const LAYOUTS = ['questions', 'pages'] as const;
@@ -75,6 +93,12 @@ export interface Config {
   brand: Brand;
   /** The organisation's logo, read once at start; `null` for none. */
   logo: { body: Uint8Array; type: string } | null;
+  portal: Portal;
+  /**
+   * The domains the portal answers on (`credit.bank.example`); a request naming another gets
+   * "not found". Empty answers on any, for a local trial.
+   */
+  publicHosts: string[];
 }
 
 export class ConfigError extends Error {
@@ -121,6 +145,46 @@ const EXAMPLE =
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function texts(value: unknown, at: string): Texts {
+  if (typeof value === 'string' && value.trim() !== '') {
+    return { en: value.trim(), fr: value.trim() };
+  }
+  if (isObject(value)) {
+    const en = typeof value.en === 'string' ? value.en.trim() : '';
+    const fr = typeof value.fr === 'string' ? value.fr.trim() : '';
+    if (en !== '' || fr !== '') {
+      return { en: en || fr, fr: fr || en };
+    }
+  }
+  throw new ConfigError(`${at}: a text, or {"en": …, "fr": …}`);
+}
+
+const DEFAULT_CLOSED: Texts = {
+  en: 'This form is closed and no longer takes answers.',
+  fr: 'Ce formulaire est fermé et ne reçoit plus de réponses.',
+};
+
+/** `closed`: `true` for the default message, a text for one's own; absent or `false` while open. */
+function closedOf(value: unknown, at: string): Texts | null {
+  if (value === undefined || value === false) {
+    return null;
+  }
+  return value === true ? DEFAULT_CLOSED : texts(value, `${at}.closed`);
+}
+
+const ORIGIN = /^https:\/\/[a-z0-9.-]+(:[0-9]{1,5})?$/;
+
+/** `embed`: the sites (`https://www.bank.example`) that may show the form in an iframe. */
+function embedOf(value: unknown, at: string): string[] {
+  if (value === undefined) {
+    return [];
+  }
+  if (!Array.isArray(value) || value.some((origin) => typeof origin !== 'string' || !ORIGIN.test(origin))) {
+    throw new ConfigError(`${at}.embed: a list of https origins, e.g. ["https://www.bank.example"]`);
+  }
+  return value as string[];
 }
 
 function source(entry: Record<string, unknown>, at: string): DonkaSource | FileSource {
@@ -179,6 +243,8 @@ function forms(env: Env): { forms: FormSetting[]; catalogues: CatalogueSetting[]
     const at = `${name}[${String(index)}]`;
     const entry = isObject(item) ? item : {};
     const { key, webhook, layout = 'questions', catalogue } = entry;
+    const closed = closedOf(entry.closed, at);
+    const embed = embedOf(entry.embed, at);
     if (webhook !== undefined && (typeof webhook !== 'string' || !/^https?:\/\/[^/]/.test(webhook))) {
       throw new ConfigError(`${at}.webhook: an http(s) URL`);
     }
@@ -192,7 +258,7 @@ function forms(env: Env): { forms: FormSetting[]; catalogues: CatalogueSetting[]
       if (key !== undefined || entry.file !== undefined || entry.decision !== undefined) {
         throw new ConfigError(`${at}: a catalogue lists its own forms; give it no key, file or decision`);
       }
-      listed.catalogues.push({ project: catalogue, webhook: webhook ?? null, layout: layout as Layout });
+      listed.catalogues.push({ project: catalogue, webhook: webhook ?? null, layout: layout as Layout, closed, embed });
       return;
     }
     if (typeof key !== 'string' || !KEY.test(key)) {
@@ -202,7 +268,14 @@ function forms(env: Env): { forms: FormSetting[]; catalogues: CatalogueSetting[]
       throw new ConfigError(`${name}: ${key} appears twice`);
     }
     seen.add(key);
-    listed.forms.push({ key, source: source(entry, at), webhook: webhook ?? null, layout: layout as Layout });
+    listed.forms.push({
+      key,
+      source: source(entry, at),
+      webhook: webhook ?? null,
+      layout: layout as Layout,
+      closed,
+      embed,
+    });
   });
   return listed;
 }
@@ -249,6 +322,40 @@ function logo(env: Env): Config['logo'] {
     throw new ConfigError('FIELDKIT_BRAND_LOGO_FILE: at most 512 KB');
   }
   return { body, type };
+}
+
+function portal(env: Env): Portal {
+  const raw = env.FIELDKIT_PORTAL;
+  if (!raw) {
+    return { headline: null, consent: null };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new ConfigError('FIELDKIT_PORTAL: not valid JSON');
+  }
+  if (!isObject(parsed)) {
+    throw new ConfigError('FIELDKIT_PORTAL: an object, e.g. {"headline":{"en":…,"fr":…},"consent":{"en":…,"fr":…}}');
+  }
+  return {
+    headline: parsed.headline === undefined ? null : texts(parsed.headline, 'FIELDKIT_PORTAL.headline'),
+    consent: parsed.consent === undefined ? null : texts(parsed.consent, 'FIELDKIT_PORTAL.consent'),
+  };
+}
+
+const HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$/;
+
+function publicHosts(env: Env): string[] {
+  const hosts = (env.FIELDKIT_PUBLIC_HOSTS ?? '')
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  const wrong = hosts.find((host) => !HOST.test(host));
+  if (wrong !== undefined) {
+    throw new ConfigError(`FIELDKIT_PUBLIC_HOSTS: ${JSON.stringify(wrong)} is not a domain name`);
+  }
+  return hosts;
 }
 
 function delays(env: Env): number[] {
@@ -304,5 +411,7 @@ export function loadConfig(env: Env): Config {
         : (env.FIELDKIT_WEB_DIR ?? fileURLToPath(new URL('../../web/dist', import.meta.url))),
     brand: brand(env),
     logo: logo(env),
+    portal: portal(env),
+    publicHosts: publicHosts(env),
   };
 }

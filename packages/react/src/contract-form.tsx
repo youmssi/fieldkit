@@ -22,6 +22,10 @@ export interface ContractFormProps {
    * (`pages`, for an agent typing quickly). Both read the same contract and run the same checks.
    */
   layout?: Layout;
+  /** The question to open first, for example one chosen from a summary to change it. */
+  startAt?: string;
+  /** Whether a summary to review follows the questions; the last button then says so. */
+  review?: boolean;
 }
 
 /** The form a contract describes, one question per screen or in pages. */
@@ -33,11 +37,10 @@ export function ContractForm({
   onAnswersChange,
   decides = true,
   layout = 'questions',
+  startAt,
+  review = false,
 }: ContractFormProps) {
   const model = useContractModel({ form, initialAnswers, onSubmit, onAnswersChange });
-  return layout === 'pages' ? (
-    <Pages model={model} locale={locale} decides={decides} />
-  ) : (
-    <Questions model={model} locale={locale} decides={decides} />
-  );
+  const props = { model, locale, decides, startAt, review };
+  return layout === 'pages' ? <Pages {...props} /> : <Questions {...props} />;
 }

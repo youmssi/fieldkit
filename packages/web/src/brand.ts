@@ -5,14 +5,24 @@ export interface BrandSummary {
   name: Texts;
   logo: string | null;
   appearance: 'light' | 'dark' | 'device';
+  /** The portal's headline above its forms; `null` for none. */
+  headline: Texts | null;
+  /** What a respondent agrees to before the questions; `null` asks for nothing. */
+  consent: Texts | null;
 }
 
-export const FIELDKIT: BrandSummary = { name: { en: 'Fieldkit', fr: 'Fieldkit' }, logo: null, appearance: 'device' };
+export const FIELDKIT: BrandSummary = {
+  name: { en: 'Fieldkit', fr: 'Fieldkit' },
+  logo: null,
+  appearance: 'device',
+  headline: null,
+  consent: null,
+};
 
 export async function brand(): Promise<BrandSummary> {
   try {
     const response = await fetch('/api/brand');
-    return response.ok ? ((await response.json()) as BrandSummary) : FIELDKIT;
+    return response.ok ? { ...FIELDKIT, ...((await response.json()) as Partial<BrandSummary>) } : FIELDKIT;
   } catch {
     return FIELDKIT;
   }

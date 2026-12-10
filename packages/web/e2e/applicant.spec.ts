@@ -10,12 +10,21 @@ test('an applicant answers one question per screen and reads an indicative resul
   });
 
   await page.goto('/');
-  // The project's catalogue, as Studio publishes it, beside a form set by hand.
+  // The portal's headline, then the project's catalogue, as Studio publishes it, beside forms set by hand.
+  await expect(page.getByRole('heading', { name: 'Vos demandes en ligne' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Particuliers' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Autres' })).toBeVisible();
   await expect(page.getByRole('button', { name: /Prêt aux salariés/ })).toContainText('Pour les salariés');
   await expect(page.getByRole('button', { name: /Prêt aux salariés/ })).toContainText('Environ 2 min');
   await page.getByRole('button', { name: /Prêt aux salariés/ }).click();
+
+  // The form's own page: its address, what is asked, the consent, then the questions.
+  await expect(page).toHaveURL(/\/f\/pret-salarie$/);
+  await expect(page.getByRole('heading', { name: 'Ce que nous vous demanderons' })).toBeVisible();
+  await expect(page.getByText('Nom de l’entreprise (si cela vous concerne)')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Commencer' })).toBeDisabled();
+  await page.getByRole('checkbox', { name: 'J’accepte' }).check();
+  await page.getByRole('button', { name: 'Commencer' }).click();
   await expect(page.getByRole('progressbar')).toHaveText('Question 1 sur 5');
   await page.getByRole('button', { name: 'Suivant' }).click();
   await expect(page.getByRole('alert')).toHaveText('Répondez à cette question.');
@@ -39,7 +48,18 @@ test('an applicant answers one question per screen and reads an indicative resul
   await expect(page.getByRole('progressbar')).toHaveText('Question 4 sur 5');
   await page.getByRole('textbox').fill('20000000');
   await page.keyboard.press('Enter');
+  await page.getByRole('textbox').fill('12');
+  await page.getByRole('button', { name: 'Vérifier mes réponses' }).click();
+
+  // The answers to review, each one can be changed.
+  await expect(page.getByRole('heading', { name: 'Vérifiez vos réponses' })).toBeVisible();
+  await expect(page.getByText('Secteur public')).toBeVisible();
+  await page.getByRole('button', { name: 'Modifier : Durée (mois)' }).click();
+  await expect(page.getByRole('textbox')).toHaveValue('12');
   await page.getByRole('textbox').fill('24');
+  await page.getByRole('button', { name: 'Vérifier mes réponses' }).click();
+  await expect(page.getByRole('heading', { name: 'Vérifiez vos réponses' })).toBeVisible();
+  await expect(page.getByRole('definition').filter({ hasText: /^24$/ })).toBeVisible();
   await page.getByRole('button', { name: 'Voir mon résultat' }).click();
 
   await expect(page.getByText('Éligible a priori')).toBeVisible();
@@ -55,17 +75,23 @@ test('a respondent sends a form described by a file, and its webhook receives th
   page,
   request,
 }) => {
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Contactez-nous' }).click();
-  await expect(page.getByRole('heading', { name: 'Votre message' })).toBeVisible();
+  // The direct link, in English this time.
+  await page.goto('/f/contact');
+  await page.getByRole('button', { name: 'English' }).click();
+  await expect(page.getByRole('heading', { name: 'Contact us' })).toBeVisible();
+  await page.getByRole('checkbox', { name: 'I agree' }).check();
+  await page.getByRole('button', { name: 'Start' }).click();
+  await expect(page.getByRole('heading', { name: 'Your message' })).toBeVisible();
 
   const email = `awa-${String(Date.now())}@example.org`;
-  await page.getByLabel('Nom').fill('Awa');
-  await page.getByLabel('E-mail').fill(email);
-  await page.getByRole('radio', { name: 'Une question' }).check();
-  await page.getByRole('button', { name: 'Envoyer' }).click();
+  await page.getByLabel('Name').fill('Awa');
+  await page.getByLabel('Email').fill(email);
+  await page.getByRole('radio', { name: 'A question' }).check();
+  await page.getByRole('button', { name: 'Review my answers' }).click();
+  await expect(page.getByRole('heading', { name: 'Check your answers' })).toBeVisible();
+  await page.getByRole('button', { name: 'Send' }).click();
 
-  await expect(page.getByRole('heading', { name: 'Merci, vos réponses ont été envoyées.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Thank you, your answers were sent.' })).toBeVisible();
   const reference = await page.getByText(/^FK-[0-9A-Z]{4}-[0-9A-Z]{4}$/).textContent();
 
   await expect
@@ -108,4 +134,33 @@ test("the page carries the organisation's brand: name, logo, colour and font", a
   }
   expect(theme.font).toContain('Inter Variable');
   expect(theme.radius).toBe('1rem');
+});
+
+test('each form has a direct link with a QR code, an embed for listed sites, and a closing message', async ({
+  page,
+  request,
+}) => {
+  await page.goto('/f/contact');
+  await page.getByText('Partager ce formulaire').click();
+  const qr = page.getByRole('img', { name: 'QR code de Contactez-nous' });
+  await expect(qr).toBeVisible();
+  expect(await qr.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+  await expect(page.getByRole('link', { name: 'http://127.0.0.1:8070/f/contact' })).toBeVisible();
+
+  // Only the sites listed for the form may show it in an iframe.
+  const embedded = await request.get('/f/contact?embed');
+  expect(embedded.headers()['content-security-policy']).toContain('frame-ancestors https://www.bank.example');
+  expect(embedded.headers()['x-frame-options']).toBeUndefined();
+  expect((await request.get('/')).headers()['x-frame-options']).toBe('DENY');
+  expect((await request.get('/embed.js')).status()).toBe(200);
+
+  await page.goto('/f/ancien');
+  await expect(page.getByText('Fermé depuis juin.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Commencer' })).toHaveCount(0);
+});
+
+test('a domain the portal does not answer on gets a plain "not found" page', async ({ request }) => {
+  const response = await request.get('/', { headers: { host: 'other.example' } });
+  expect(response.status()).toBe(404);
+  expect(await response.text()).toContain('There is no form at this address.');
 });

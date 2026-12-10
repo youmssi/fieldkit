@@ -8,6 +8,8 @@ import { extname, resolve, sep } from 'node:path';
 
 import type { Hono } from 'hono';
 
+import { frameAncestors } from './portal.ts';
+
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -19,8 +21,14 @@ const TYPES: Record<string, string> = {
   '.json': 'application/json',
 };
 
-/** The page loads only its own files and calls only this server. */
-export const CONTENT_SECURITY_POLICY = [
+/** The page loads only its own files and calls only this server; `frame` lists who may embed it. */
+export function contentSecurityPolicy(frame: string[] = []): string {
+  return POLICY.map((directive) =>
+    directive.startsWith('frame-ancestors') ? `frame-ancestors ${frameAncestors(frame)}` : directive,
+  ).join('; ');
+}
+
+const POLICY = [
   "default-src 'self'",
   "script-src 'self'",
   // The form sets its progress bar's width inline.
@@ -31,9 +39,16 @@ export const CONTENT_SECURITY_POLICY = [
   "base-uri 'none'",
   "form-action 'self'",
   "object-src 'none'",
-].join('; ');
+];
 
-export function servePage(server: Hono, folder: string): void {
+/** The policy of a page no other site may embed. */
+export const CONTENT_SECURITY_POLICY = contentSecurityPolicy();
+
+export function servePage(
+  server: Hono,
+  folder: string,
+  embedders: (path: string) => Promise<string[]> = () => Promise.resolve([]),
+): void {
   const root = resolve(folder);
 
   async function file(path: string): Promise<{ body: Buffer; type: string } | null> {
@@ -65,8 +80,11 @@ export function servePage(server: Hono, folder: string): void {
     if (!page) {
       return context.text('The page is not built: run the web package build.', 503);
     }
-    context.header('Content-Security-Policy', CONTENT_SECURITY_POLICY);
-    context.header('X-Frame-Options', 'DENY');
+    const frame = await embedders(path);
+    context.header('Content-Security-Policy', contentSecurityPolicy(frame));
+    if (frame.length === 0) {
+      context.header('X-Frame-Options', 'DENY');
+    }
     return context.body(new Uint8Array(page.body), 200, { 'Content-Type': page.type });
   });
 }

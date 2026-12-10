@@ -12,6 +12,7 @@ function form(key: string, section: typeof individuals | null, order = 0): FormS
     key,
     title: { en: key, fr: key },
     catalogue: section ? { section, order, summary: none } : null,
+    closed: false,
   };
 }
 
