@@ -15,7 +15,8 @@
     "@donka/fieldkit-core": "workspace:*",
     "@donka/fieldkit-react": "workspace:*",
     "react": "19.2.8",
-    "react-dom": "19.2.8"
+    "react-dom": "19.2.8",
+    "@donka/fieldkit-ui": "workspace:*"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",

@@ -94,6 +94,12 @@ function fieldProblem(field: FormField, value: Answer | undefined): string | nul
   return null;
 }
 
+/** The problem with one field's answer, if there is one. */
+export function checkField(field: FormField, value: Answer | undefined): Problem | undefined {
+  const keyword = fieldProblem(field, value);
+  return keyword === null ? undefined : { path: field.path, keyword };
+}
+
 /** Problems with the answers, one per field; none means the form may be sent. */
 export function check(form: Form, answers: Answers): Problem[] {
   const problems: Problem[] = [];

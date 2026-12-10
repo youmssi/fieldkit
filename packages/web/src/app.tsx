@@ -1,5 +1,9 @@
 import { readContract, selfService, text, type Answers, type Form, type Locale } from '@donka/fieldkit-core';
 import { ContractForm } from '@donka/fieldkit-react';
+import { Alert, AlertDescription } from '@donka/fieldkit-ui/components/alert';
+import { Badge } from '@donka/fieldkit-ui/components/badge';
+import { Button } from '@donka/fieldkit-ui/components/button';
+import { Card, CardContent } from '@donka/fieldkit-ui/components/card';
 import { useEffect, useRef, useState } from 'react';
 
 import { contract, products, submit, type Decided, type ProductSummary } from './api.ts';
@@ -127,16 +131,16 @@ export function App() {
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-2xl flex-col gap-8 px-4 py-8 sm:py-12">
       <div className="flex justify-end">
-        <button
+        <Button
           type="button"
-          className="text-sm font-medium underline underline-offset-4"
+          variant="link"
           lang={locale === 'en' ? 'fr' : 'en'}
           onClick={() => {
             setLocale(locale === 'en' ? 'fr' : 'en');
           }}
         >
           {words.language}
-        </button>
+        </Button>
       </div>
 
       {/* Hidden from people and assistive technology; only automated clients fill it in. */}
@@ -148,9 +152,9 @@ export function App() {
       </div>
 
       {notice ? (
-        <p role="status" className="rounded-lg border border-warning px-4 py-3 text-sm">
-          {notice}
-        </p>
+        <Alert role="status" className="border-warning">
+          <AlertDescription className="text-foreground">{notice}</AlertDescription>
+        </Alert>
       ) : null}
 
       {screen.kind === 'loading' ? <p className="text-muted-foreground">{words.loading}</p> : null}
@@ -158,9 +162,9 @@ export function App() {
       {screen.kind === 'unavailable' ? (
         <div className="flex flex-col items-start gap-4">
           <p>{words.unavailable}</p>
-          <button type="button" className="h-12 rounded-lg border px-6" onClick={() => void start()}>
+          <Button type="button" variant="outline" size="lg" className="h-12 text-base" onClick={() => void start()}>
             {words.retry}
-          </button>
+          </Button>
         </div>
       ) : null}
 
@@ -170,13 +174,14 @@ export function App() {
           <ul className="grid gap-3">
             {screen.list.map((product) => (
               <li key={product.key}>
-                <button
+                <Button
                   type="button"
-                  className="flex min-h-14 w-full items-center rounded-lg border px-4 text-left text-base font-medium"
+                  variant="outline"
+                  className="h-auto min-h-14 w-full justify-start px-4 text-left text-base whitespace-normal"
                   onClick={() => void open(product)}
                 >
                   {text(product.title, locale)}
-                </button>
+                </Button>
               </li>
             ))}
           </ul>
@@ -220,24 +225,26 @@ export function App() {
 }
 
 const BADGE = {
-  favourable: 'bg-success text-white',
-  review: 'bg-warning text-black',
-  unfavourable: 'bg-muted text-foreground',
+  favourable: 'border-transparent bg-success text-white',
+  review: 'border-transparent bg-warning text-black',
+  unfavourable: 'border-transparent bg-muted text-foreground',
 } as const;
 
 function Result({ result, locale, onAgain }: { result: Decided; locale: Locale; onAgain: () => void }) {
   const words = WORDS[locale];
   return (
     <section className="flex flex-col gap-6" aria-live="polite">
-      <span className={`self-start rounded-full px-3 py-1 text-sm font-medium ${BADGE[result.outcome]}`}>
+      <Badge className={`self-start rounded-full px-3 py-1 text-sm ${BADGE[result.outcome]}`}>
         {words.outcome[result.outcome]}
-      </span>
+      </Badge>
       <p className="text-lg">{text(result.text, locale)}</p>
-      <div className="rounded-lg border px-4 py-4">
-        <p className="text-sm text-muted-foreground">{words.reference}</p>
-        <p className="font-mono text-2xl font-semibold tracking-wider">{result.reference}</p>
-        <p className="text-sm text-muted-foreground">{words.keep}</p>
-      </div>
+      <Card className="py-4">
+        <CardContent className="px-4">
+          <p className="text-sm text-muted-foreground">{words.reference}</p>
+          <p className="font-mono text-2xl font-semibold tracking-wider">{result.reference}</p>
+          <p className="text-sm text-muted-foreground">{words.keep}</p>
+        </CardContent>
+      </Card>
       {result.documents.length > 0 ? (
         <div className="flex flex-col gap-2">
           <h2 className="text-base font-semibold">{words.documents}</h2>
@@ -248,9 +255,9 @@ function Result({ result, locale, onAgain }: { result: Decided; locale: Locale; 
           </ul>
         </div>
       ) : null}
-      <button type="button" className="h-12 self-start rounded-lg border px-6" onClick={onAgain}>
+      <Button type="button" variant="outline" size="lg" className="h-12 self-start text-base" onClick={onAgain}>
         {words.again}
-      </button>
+      </Button>
     </section>
   );
 }

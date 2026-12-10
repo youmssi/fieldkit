@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
-import { check, checkStep, readContract, toRequest } from '../src/index.ts';
+import { check, checkField, checkStep, readContract, toRequest } from '../src/index.ts';
 
 const form = readContract(readFileSync(new URL('fixtures/retail-credit.schema.json', import.meta.url), 'utf8'));
 
@@ -80,5 +80,19 @@ describe('check', () => {
     } finally {
       globalThis.Function = original;
     }
+  });
+});
+
+describe('checkField', () => {
+  it('names the problem with one answer, or none', () => {
+    const field = readContract({
+      type: 'object',
+      required: ['months'],
+      properties: { months: { type: 'integer', minimum: 1, maximum: 36 } },
+    }).fields[0];
+    assert.ok(field);
+    assert.deepEqual(checkField(field, undefined), { path: 'months', keyword: 'required' });
+    assert.deepEqual(checkField(field, 40), { path: 'months', keyword: 'maximum' });
+    assert.equal(checkField(field, 12), undefined);
   });
 });

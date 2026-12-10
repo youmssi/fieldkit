@@ -67,6 +67,7 @@ CI (`.github/workflows/ci.yml`) runs the same commands and blocks the merge when
 
 ```
 packages/core/   @donka/fieldkit-core: contract → form (fields, steps, labels EN/FR), answer checks
+packages/ui/     @donka/fieldkit-ui: shadcn/ui components taken from Studio (add more with `pnpm dlx shadcn add`)
 packages/react/  @donka/fieldkit-react: the step-by-step form (TanStack Form), messages EN/FR
 packages/server/ @donka/fieldkit-server: contracts from the Runtime, full contract check, evaluation, abuse limits, the page
 packages/web/    @donka/fieldkit-web: the page an applicant opens (product, form, result); Playwright journey
