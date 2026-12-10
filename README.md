@@ -202,6 +202,22 @@ fails is retried after each wait of `FIELDKIT_WEBHOOK_RETRY_SECONDS`, every atte
 the respondent never waits for it. Deliveries under way are lost if the server stops; a form built
 in the editor keeps its responses in Fieldkit's own store.
 
+## The image
+
+`ghcr.io/youmssi/fieldkit` holds `fieldkit-server` and the page it serves; it listens on port
+8070 and runs as a user without privileges. `edge` follows `develop`; a release publishes
+`X.Y.Z`, `X.Y` and `latest`. Each image has an SBOM and a provenance attestation, has no fixable
+high or critical finding when it is published, and a release is signed with cosign:
+
+```bash
+cosign verify --key cosign.pub --insecure-ignore-tlog ghcr.io/youmssi/fieldkit:X.Y.Z
+docker run -p 8070:8070 -v "$PWD/forms:/forms:ro" \
+  -e FIELDKIT_FORMS='[{"key":"contact","file":"/forms/contact.json"}]' ghcr.io/youmssi/fieldkit:X.Y.Z
+```
+
+Every setting is an environment variable, as described above; the image sets only
+`FIELDKIT_LISTEN=0.0.0.0:8070`.
+
 ## Development
 
 ```sh
