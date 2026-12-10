@@ -1,9 +1,13 @@
 import {
   asked,
+  colourCss,
+  colourOf,
+  endingOf,
   readContract,
   selfService,
   text,
   type Answers,
+  type Ending,
   type Form,
   type Locale,
   type Texts,
@@ -144,6 +148,8 @@ interface Opened {
   decides: boolean;
   layout: Layout;
   closed: Texts | null;
+  /** The form's own ending, shown when the answers are received. */
+  ending: Ending | null;
 }
 
 type Screen =
@@ -153,13 +159,28 @@ type Screen =
   | { kind: 'form'; opened: Opened; startAt?: string }
   | { kind: 'review'; opened: Opened; answers: Answers }
   | { kind: 'result'; result: Decided }
-  | { kind: 'received'; reference: string }
+  | { kind: 'received'; reference: string; ending: Ending | null }
   | { kind: 'not-found' }
   | { kind: 'unavailable' };
 
 export function App() {
   const [locale, setLocale] = useState<Locale>(initialLocale);
   const [screen, setScreen] = useState<Screen>({ kind: 'loading' });
+  /** The open form's own colour (`x-donka.form.theme.primary`), over the page's brand. */
+  const [colour, setColour] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (colour === null) {
+      return undefined;
+    }
+    const style = document.createElement('style');
+    style.id = 'fieldkit-form-theme';
+    style.textContent = colourCss(colour);
+    document.head.append(style);
+    return () => {
+      style.remove();
+    };
+  }, [colour]);
   const [notice, setNotice] = useState<string | null>(null);
   const [identity, setIdentity] = useState<BrandSummary>(FIELDKIT);
   const honeypot = useRef<HTMLInputElement>(null);
@@ -201,7 +222,9 @@ export function App() {
         decides: served.decides,
         layout: served.layout,
         closed: served.closed,
+        ending: endingOf(served.contract),
       };
+      setColour(colourOf(served.contract));
       setScreen({ kind: 'intro', opened });
     } catch {
       setScreen({ kind: 'unavailable' });
@@ -210,6 +233,7 @@ export function App() {
 
   async function show(route: Route) {
     setNotice(null);
+    setColour(null);
     setScreen({ kind: 'loading' });
     try {
       const list = await forms();
@@ -259,7 +283,7 @@ export function App() {
       setScreen({ kind: 'result', result: sent });
     } else if (sent.kind === 'received') {
       write(`fieldkit:answers:${key}`, null);
-      setScreen({ kind: 'received', reference: sent.reference });
+      setScreen({ kind: 'received', reference: sent.reference, ending: opened.ending });
     } else if (sent.kind === 'limited') {
       setNotice(words.limited(sent.retryAfter));
     } else if (sent.kind === 'invalid') {
@@ -419,6 +443,7 @@ export function App() {
       {screen.kind === 'received' ? (
         <Received
           reference={screen.reference}
+          ending={screen.ending}
           locale={locale}
           onAgain={() => {
             go({ kind: 'portal' });
@@ -710,11 +735,24 @@ function Reference({ reference, locale }: { reference: string; locale: Locale })
   );
 }
 
-function Received({ reference, locale, onAgain }: { reference: string; locale: Locale; onAgain: () => void }) {
+function Received({
+  reference,
+  ending,
+  locale,
+  onAgain,
+}: {
+  reference: string;
+  ending: Ending | null;
+  locale: Locale;
+  onAgain: () => void;
+}) {
   const words = WORDS[locale];
+  const title = ending ? text(ending.title, locale) : '';
+  const body = ending ? text(ending.text, locale) : '';
   return (
     <section className="flex flex-col gap-6" aria-live="polite">
-      <h1 className="text-2xl font-semibold tracking-tight">{words.thanks}</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">{title || words.thanks}</h1>
+      {body ? <p className="text-base whitespace-pre-line text-muted-foreground">{body}</p> : null}
       <Reference reference={reference} locale={locale} />
       <Button type="button" variant="outline" size="lg" className="h-12 self-start text-base" onClick={onAgain}>
         {words.again}

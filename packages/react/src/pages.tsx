@@ -13,11 +13,13 @@ import {
 import { Input } from '@donka/fieldkit-ui/components/input';
 import { Progress } from '@donka/fieldkit-ui/components/progress';
 import { RadioGroup, RadioGroupItem } from '@donka/fieldkit-ui/components/radio-group';
+import { Textarea } from '@donka/fieldkit-ui/components/textarea';
+import { Checkbox } from '@donka/fieldkit-ui/components/checkbox';
 import { useSelector } from '@tanstack/react-form';
 import { useEffect, useId, useRef, useState } from 'react';
 
 import { MESSAGES, problemMessage } from './messages.ts';
-import { choicesOf, firstProblem, groupOf, inputOf, parseAnswer, validators } from './model.ts';
+import { choicesOf, firstProblem, groupOf, inputOf, parseAnswer, toggled, validators } from './model.ts';
 import type { Choice, ContractModel } from './model.ts';
 
 export interface LayoutProps {
@@ -185,7 +187,52 @@ interface QuestionProps {
 
 function Question(props: QuestionProps) {
   const choices = choicesOf(props.field, props.locale);
+  if (props.field.multiple === true) {
+    return <ManyQuestion {...props} choices={choices} />;
+  }
   return choices.length > 0 ? <ChoiceQuestion {...props} choices={choices} /> : <TypedQuestion {...props} />;
+}
+
+/** Several answers among the allowed values (DNK-97), as checkbox cards. */
+function ManyQuestion({ field, locale, value, error, onChange, choices }: QuestionProps & { choices: Choice[] }) {
+  const id = useId();
+  const help = text(field.help, locale);
+  const describedBy = [help ? `${id}-help` : '', error ? `${id}-error` : ''].filter(Boolean).join(' ') || undefined;
+  const chosen = Array.isArray(value) ? value : [];
+
+  return (
+    <FieldSet aria-describedby={describedBy} data-invalid={error ? true : undefined}>
+      <FieldLegend className="mb-1 flex items-center gap-2">
+        <Title field={field} locale={locale} />
+      </FieldLegend>
+      {help ? <FieldDescription id={`${id}-help`}>{help}</FieldDescription> : null}
+      <div className="grid gap-2 sm:grid-cols-2">
+        {choices.map((choice, index) => {
+          const one = choice.value as string | number;
+          return (
+            <FieldLabel
+              key={String(one)}
+              htmlFor={`${id}-${String(index)}`}
+              className="has-data-[state=checked]:border-primary has-data-[state=checked]:bg-primary/5 dark:has-data-[state=checked]:bg-primary/15"
+            >
+              <Field orientation="horizontal" className="min-h-12 px-4 py-3">
+                <Checkbox
+                  id={`${id}-${String(index)}`}
+                  checked={chosen.includes(one)}
+                  aria-invalid={error ? true : undefined}
+                  onCheckedChange={(on) => {
+                    onChange(toggled(value, one, on === true));
+                  }}
+                />
+                <FieldTitle className="text-base font-normal">{choice.label}</FieldTitle>
+              </Field>
+            </FieldLabel>
+          );
+        })}
+      </div>
+      {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
+    </FieldSet>
+  );
 }
 
 export function Title({ field, locale }: { field: FormField; locale: Locale }) {
@@ -256,18 +303,32 @@ function TypedQuestion({ field, locale, value, error, onChange }: QuestionProps)
       <FieldLabel htmlFor={id} className="text-base">
         <Title field={field} locale={locale} />
       </FieldLabel>
-      <Input
-        id={id}
-        className="h-12 text-base md:text-base"
-        {...inputOf(field)}
-        value={raw}
-        aria-describedby={describedBy}
-        aria-invalid={error ? true : undefined}
-        onChange={(event) => {
-          setRaw(event.target.value);
-          onChange(parseAnswer(field, event.target.value));
-        }}
-      />
+      {field.widget === 'long' ? (
+        <Textarea
+          id={id}
+          className="min-h-32 text-base md:text-base"
+          value={raw}
+          aria-describedby={describedBy}
+          aria-invalid={error ? true : undefined}
+          onChange={(event) => {
+            setRaw(event.target.value);
+            onChange(parseAnswer(field, event.target.value));
+          }}
+        />
+      ) : (
+        <Input
+          id={id}
+          className="h-12 text-base md:text-base"
+          {...inputOf(field)}
+          value={raw}
+          aria-describedby={describedBy}
+          aria-invalid={error ? true : undefined}
+          onChange={(event) => {
+            setRaw(event.target.value);
+            onChange(parseAnswer(field, event.target.value));
+          }}
+        />
+      )}
       {help ? <FieldDescription id={`${id}-help`}>{help}</FieldDescription> : null}
       {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
     </Field>

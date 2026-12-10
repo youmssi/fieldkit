@@ -109,6 +109,28 @@ a password reset link works once, for an hour, and ends the account's other sess
 has owners, who invite, change roles and remove members, and editors; each change is written to
 the `fieldkit_audit` table with who made it.
 
+### Building a form in the editor
+
+With a database, a workspace's owners and editors build forms at `/account` (DNK-97), without
+writing a JSON Schema: pages of questions (short or long text, number, email, date, yes or no, one
+choice, several choices), each with its wording and help in English and French, whether it is
+required, its limits and its choices. Pages, questions and choices are reordered by dragging, with
+the keyboard (space, arrows, space) or with their up and down buttons. The form's title, the
+screen shown once the answers are sent, and an optional colour of its own are set there too.
+
+The draft is saved as it changes, and kept on the device until the server has it. A preview shows
+the form as respondents see it, at a computer's or a phone's width. Publishing takes the draft as a
+new version at `/f/<address>`, with its link and the code to embed it on any HTTPS site; the draft
+stays private, and each publication is a new version. An address the server's own settings use
+stays theirs. A form from Donka Studio or another tool opens read-only. Each change is written to
+`fieldkit_audit` (`form.create`, `form.save`, `form.publish`, `form.delete`).
+
+| Route                                                         | Purpose                                                                          |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `GET`, `POST /api/workspaces/{workspace}/forms`               | The workspace's forms; a new one from `{ key, contract }`                        |
+| `GET`, `PUT`, `DELETE /api/workspaces/{workspace}/forms/{id}` | One form's draft; `PUT { contract, key? }` saves it, `409` when the key is taken |
+| `POST /api/workspaces/{workspace}/forms/{id}/publish`         | Publishes the draft as the next version; `422` lists what is missing             |
+
 ### Webhooks
 
 Each submission to a form with a webhook is posted there as JSON:

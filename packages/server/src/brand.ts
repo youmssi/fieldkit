@@ -3,6 +3,19 @@
  * corner radius and appearance. The server turns it into the theme's CSS variables (`/brand.css`),
  * so a brand needs no build, and refuses a main colour people could not read.
  */
+
+import {
+  contrast,
+  DARK_BACKGROUND,
+  DARK_TEXT,
+  forDark,
+  LIGHT_BACKGROUND,
+  LIGHT_TEXT,
+  textOn,
+} from '@donka/fieldkit-core';
+
+export { contrast, forDark, textOn };
+
 export const FONTS = {
   system: "ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
   inter: "'Inter Variable', ui-sans-serif, system-ui, sans-serif",
@@ -35,55 +48,7 @@ export const FIELDKIT_BRAND: Brand = {
   appearance: 'device',
 };
 
-/** Fieldkit's backgrounds, light and dark (Mist), that a main colour must stand out from. */
-const LIGHT_BACKGROUND = '#ffffff';
-const DARK_BACKGROUND = '#0d1113';
-const LIGHT_TEXT = '#ffffff';
-const DARK_TEXT = '#0d1113';
-
 const HEX = /^#[0-9a-f]{6}$/i;
-
-function luminance(hex: string): number {
-  const channel = (offset: number) => {
-    const value = parseInt(hex.slice(offset, offset + 2), 16) / 255;
-    return value <= 0.039_28 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
-}
-
-/** The WCAG contrast ratio between two `#rrggbb` colours, from 1 to 21. */
-export function contrast(first: string, second: string): number {
-  const [light, dark] = [luminance(first), luminance(second)].sort((a, b) => b - a) as [number, number];
-  return (light + 0.05) / (dark + 0.05);
-}
-
-/** The text colour that reads best on a main colour, if one reaches WCAG AA (4.5:1). */
-export function textOn(colour: string): string | null {
-  const best = contrast(colour, LIGHT_TEXT) >= contrast(colour, DARK_TEXT) ? LIGHT_TEXT : DARK_TEXT;
-  return contrast(colour, best) >= 4.5 ? best : null;
-}
-
-/** Mixes a colour with white, by `share` from 0 to 1. */
-function mixWithWhite(hex: string, share: number): string {
-  const channel = (offset: number) => {
-    const value = parseInt(hex.slice(offset, offset + 2), 16);
-    return Math.round(value + (255 - value) * share)
-      .toString(16)
-      .padStart(2, '0');
-  };
-  return `#${channel(1)}${channel(3)}${channel(5)}`;
-}
-
-/** The main colour for dark mode: the colour itself, lightened just enough to stand out (3:1). */
-export function forDark(hex: string): string {
-  for (let step = 0; step <= 20; step += 1) {
-    const candidate = mixWithWhite(hex, step / 20);
-    if (contrast(candidate, DARK_BACKGROUND) >= 3 && textOn(candidate) !== null) {
-      return candidate;
-    }
-  }
-  return '#ffffff';
-}
 
 export class BrandError extends Error {
   override name = 'BrandError';

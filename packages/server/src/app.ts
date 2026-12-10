@@ -26,6 +26,7 @@ import { checkContract } from './contract-check.ts';
 import { servePage } from './page.ts';
 import { EMBED_SCRIPT, NOT_FOUND_PAGE, publicAddress, qrSvg } from './portal.ts';
 import { RuntimeRefused, RuntimeUnavailable, type Runtime } from './runtime.ts';
+import { DraftRefused, FORM_KEY, KeyTaken, type Store } from './stored.ts';
 import type { Webhooks } from './webhooks.ts';
 
 export interface Log {
@@ -42,6 +43,8 @@ export interface Dependencies {
   log: Log;
   /** Sign-in and workspaces; `null` when no database is configured. */
   accounts?: Accounts | null;
+  /** Forms built in the editor (DNK-97); `null` when no database is configured. */
+  stored?: Store | null;
   /** The address of the connection the request came on (the adapter's socket). */
   remote: (context: Context) => string | undefined;
 }
@@ -57,8 +60,12 @@ function answersOf(body: unknown): Answers | null {
     return null;
   }
   const answers: Answers = {};
+  const scalar = (value: unknown): value is string | number => typeof value === 'string' || typeof value === 'number';
   for (const [path, value] of Object.entries(body.answers)) {
-    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    if (scalar(value) || typeof value === 'boolean') {
+      answers[path] = value;
+    } else if (Array.isArray(value) && value.length <= 100 && value.every(scalar)) {
+      // The choices of a multiple-choice question.
       answers[path] = value;
     } else if (value !== null && value !== undefined) {
       return null;
@@ -77,7 +84,7 @@ export function keyOf(decision: string): string {
     .slice(0, 63);
 }
 
-export function app({ config, runtime, webhooks, log, remote, accounts = null }: Dependencies) {
+export function app({ config, runtime, webhooks, log, remote, accounts = null, stored = null }: Dependencies) {
   const server = new Hono();
   const budget = limiter(config.rateLimit);
 
@@ -87,6 +94,36 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null }:
    * to live. A decision already set by hand keeps its own key and settings.
    */
   async function settings(): Promise<FormSetting[]> {
+    const listed = await configured();
+    const taken = new Set(listed.map((form) => form.key));
+    // Then the forms published from the editor; one whose key the settings took is not served.
+    if (stored !== null) {
+      try {
+        for (const form of await stored.published()) {
+          if (taken.has(form.key)) {
+            log.warn('editor form skipped: its key is taken', { key: form.key });
+            continue;
+          }
+          taken.add(form.key);
+          listed.push({
+            key: form.key,
+            source: { kind: 'file', path: `editor:${form.key}`, contract: form.contract },
+            webhook: null,
+            layout: 'questions',
+            closed: null,
+            // A form built in the editor may be embedded on any site served over HTTPS.
+            embed: ['https:'],
+          });
+        }
+      } catch (error) {
+        log.warn('editor forms unavailable', { error: String(error) });
+      }
+    }
+    return listed;
+  }
+
+  /** The forms the server's settings name: set by hand, then listed by a Donka catalogue. */
+  async function configured(): Promise<FormSetting[]> {
     const listed = [...config.forms];
     const taken = new Set(listed.map((form) => form.key));
     const sources = new Set(
@@ -183,6 +220,143 @@ export function app({ config, runtime, webhooks, log, remote, accounts = null }:
       );
     },
   );
+
+  // The editor (DNK-97): members of a workspace, owners and editors, build its forms.
+  const editorBody = bodyLimit({
+    maxSize: 256 * 1024,
+    onError: (context) => context.json({ error: 'too_large' }, 413),
+  });
+
+  /** The member acting on the workspace, or the answer that refuses them. */
+  async function editor(context: Context): Promise<{ user: string; workspace: string; store: Store } | Response> {
+    if (accounts === null || stored === null) {
+      return context.json({ error: 'not_found' }, 404);
+    }
+    // A change comes only from Fieldkit's own page: another site cannot act with its cookie.
+    const origin = context.req.header('origin');
+    if (
+      context.req.method !== 'GET' &&
+      origin !== undefined &&
+      origin !== new URL(config.accounts?.publicUrl ?? context.req.url).origin
+    ) {
+      return context.json({ error: 'forbidden' }, 403);
+    }
+    const session = await accounts.auth.api.getSession({ headers: context.req.raw.headers }).catch(() => null);
+    if (session === null) {
+      return context.json({ error: 'unauthorized' }, 401);
+    }
+    const workspace = context.req.param('workspace') ?? '';
+    if (!(await stored.canEdit(workspace, session.user.id))) {
+      return context.json({ error: 'forbidden' }, 403);
+    }
+    return { user: session.user.id, workspace, store: stored };
+  }
+
+  /** Whether the server's own settings already use a key. */
+  async function reserved(key: string): Promise<boolean> {
+    return (await configured()).some((form) => form.key === key);
+  }
+
+  async function bodyOf(context: Context): Promise<Json | null> {
+    try {
+      const body: unknown = await context.req.json();
+      return isObject(body) ? body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function refused(context: Context, error: unknown): Response {
+    if (error instanceof KeyTaken) {
+      return context.json({ error: 'key_taken' }, 409);
+    }
+    if (error instanceof DraftRefused) {
+      return context.json({ error: error.message, problems: error.problems }, 422);
+    }
+    throw error;
+  }
+
+  server.get('/api/workspaces/:workspace/forms', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    return context.json({ forms: await member.store.list(member.workspace) });
+  });
+
+  server.post('/api/workspaces/:workspace/forms', editorBody, async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const body = await bodyOf(context);
+    if (body === null || typeof body.key !== 'string') {
+      return context.json({ error: 'invalid' }, 400);
+    }
+    if (FORM_KEY.test(body.key) && (await reserved(body.key))) {
+      return context.json({ error: 'key_taken' }, 409);
+    }
+    try {
+      return context.json(await member.store.create(member.workspace, member.user, body.key, body.contract), 201);
+    } catch (error) {
+      return refused(context, error);
+    }
+  });
+
+  server.get('/api/workspaces/:workspace/forms/:id', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const form = await member.store.get(member.workspace, context.req.param('id'));
+    return form === null ? context.json({ error: 'not_found' }, 404) : context.json(form);
+  });
+
+  server.put('/api/workspaces/:workspace/forms/:id', editorBody, async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const body = await bodyOf(context);
+    if (body === null || (body.key !== undefined && typeof body.key !== 'string')) {
+      return context.json({ error: 'invalid' }, 400);
+    }
+    const key = typeof body.key === 'string' ? body.key : undefined;
+    if (key !== undefined && FORM_KEY.test(key) && (await reserved(key))) {
+      return context.json({ error: 'key_taken' }, 409);
+    }
+    try {
+      const form = await member.store.save(member.workspace, member.user, context.req.param('id'), {
+        contract: body.contract,
+        ...(key === undefined ? {} : { key }),
+      });
+      return form === null ? context.json({ error: 'not_found' }, 404) : context.json(form);
+    } catch (error) {
+      return refused(context, error);
+    }
+  });
+
+  server.post('/api/workspaces/:workspace/forms/:id/publish', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    try {
+      const form = await member.store.publish(member.workspace, member.user, context.req.param('id'));
+      return form === null ? context.json({ error: 'not_found' }, 404) : context.json(form);
+    } catch (error) {
+      return refused(context, error);
+    }
+  });
+
+  server.delete('/api/workspaces/:workspace/forms/:id', async (context) => {
+    const member = await editor(context);
+    if (member instanceof Response) {
+      return member;
+    }
+    const removed = await member.store.remove(member.workspace, member.user, context.req.param('id'));
+    return removed ? context.body(null, 204) : context.json({ error: 'not_found' }, 404);
+  });
 
   server.get('/embed.js', (context) => {
     context.header('Cache-Control', 'public, max-age=300');

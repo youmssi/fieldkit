@@ -22,5 +22,7 @@ export type { Delivery, Webhooks } from './webhooks.ts';
 export { CONTENT_SECURITY_POLICY, contentSecurityPolicy, servePage } from './page.ts';
 export { EMBED_SCRIPT, publicAddress } from './portal.ts';
 export { checkContract } from './contract-check.ts';
+export { checkDraft, DraftRefused, FORM_KEY, KeyTaken, store } from './stored.ts';
+export type { Published, Store, StoredForm, StoredSummary } from './stored.ts';
 export { brandCss, contrast, FIELDKIT_BRAND, FONTS, forDark, readBrand, textOn, BrandError } from './brand.ts';
 export type { Appearance, Brand, Font } from './brand.ts';

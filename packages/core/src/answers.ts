@@ -11,7 +11,8 @@
  */
 import type { Form, FormField } from './contract.ts';
 
-export type Answer = string | number | boolean;
+/** One answer: a list of the chosen values for a multiple choice (DNK-97). */
+export type Answer = string | number | boolean | (string | number)[];
 export type Answers = Record<string, Answer | undefined>;
 
 export interface Problem {
@@ -41,7 +42,10 @@ export function asked(form: Form, answers: Answers): Set<string> {
       const { field: on, values } = item.when;
       const answer = answers[on];
       // A loop of conditions can never hold.
-      shown = !seen.has(on) && visit(on, new Set([...seen, path])) && answer !== undefined && values.includes(answer);
+      const holds = Array.isArray(answer)
+        ? answer.some((value) => values.includes(value))
+        : answer !== undefined && values.includes(answer);
+      shown = !seen.has(on) && visit(on, new Set([...seen, path])) && holds;
     }
     memo.set(path, shown);
     return shown;
@@ -57,7 +61,8 @@ export function toRequest(answers: Answers, form?: Form): Record<string, unknown
   const request: Record<string, unknown> = {};
   const shown = form ? asked(form, answers) : null;
   for (const [path, value] of Object.entries(answers)) {
-    if (value === undefined || value === '' || (shown !== null && !shown.has(path))) {
+    const empty = value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
+    if (empty || (shown !== null && !shown.has(path))) {
       continue;
     }
     const segments = path.split('.');
@@ -91,8 +96,17 @@ function validDate(value: string): boolean {
 }
 
 function fieldProblem(field: FormField, value: Answer | undefined): string | null {
-  if (value === undefined || value === '') {
+  if (value === undefined || value === '' || (Array.isArray(value) && value.length === 0)) {
     return field.required ? 'required' : null;
+  }
+  if (field.multiple === true || Array.isArray(value)) {
+    if (field.multiple !== true || !Array.isArray(value)) return 'type';
+    if (new Set(value).size !== value.length) return 'uniqueItems';
+    for (const one of value) {
+      const problem = fieldProblem({ ...field, multiple: false, required: true }, one);
+      if (problem !== null) return problem;
+    }
+    return null;
   }
   switch (field.type) {
     case 'boolean':

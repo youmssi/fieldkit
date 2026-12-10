@@ -1,0 +1,84 @@
+import { expect, test } from '@playwright/test';
+
+test('a form owner builds a form, sees it on a phone, publishes it, and someone answers it', async ({ page }, info) => {
+  const key = `inscription-${info.project.name}`;
+
+  await page.goto('/account/sign-up');
+  await page.getByLabel('Votre nom').fill('Mariam Traoré');
+  await page.getByLabel('E-mail').fill(`mariam.${info.project.name}@club.example`);
+  await page.getByLabel('Mot de passe').fill('un mot de passe assez long');
+  await page.getByRole('button', { name: 'Créer un compte' }).click();
+  await page.getByLabel('Nom de l’espace de travail').fill('Club de lecture');
+  await page.getByRole('button', { name: 'Créer l’espace de travail' }).click();
+  await expect(page.getByText('Aucun formulaire. Créez-en un, ajoutez des questions et publiez-le.')).toBeVisible();
+
+  // A new form opens in the editor; it cannot be published without a question.
+  await page.getByRole('button', { name: 'Nouveau formulaire' }).click();
+  await expect(page.getByRole('heading', { name: 'Formulaire sans titre' })).toBeVisible();
+  await expect(page.getByText('Ajoutez au moins une question.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Publier' })).toBeDisabled();
+
+  const title = page.getByRole('group', { name: 'Titre', exact: true });
+  await title.getByLabel('Anglais').fill('Join the club');
+  await title.getByLabel('Français').fill('Rejoindre le club');
+  await page.getByLabel('Adresse', { exact: true }).fill(key);
+
+  // A multiple choice, then a long text moved above it.
+  await page.getByRole('combobox', { name: 'Type' }).click();
+  await page.getByRole('option', { name: 'Plusieurs choix' }).click();
+  await page.getByRole('button', { name: 'Ajouter une question' }).click();
+  const topics = page.getByRole('group', { name: 'Question', exact: true });
+  await topics.getByLabel('Anglais').fill('Which genres?');
+  await topics.getByLabel('Français').fill('Quels genres ?');
+  await page.getByRole('group', { name: 'Choix 1' }).getByLabel('Français').fill('Romans');
+  await page.getByRole('group', { name: 'Choix 2' }).getByLabel('Français').fill('Poésie');
+  await page.getByRole('checkbox', { name: 'Obligatoire' }).check();
+  await expect(page.getByLabel('Nom de la réponse')).toHaveValue('which_genres');
+  await expect(page.getByRole('button', { name: 'Modifier Quels genres ?' })).toHaveAttribute('aria-expanded', 'true');
+  await page.getByRole('button', { name: 'Modifier Quels genres ?' }).click();
+
+  await page.getByRole('combobox', { name: 'Type' }).click();
+  await page.getByRole('option', { name: 'Texte long' }).click();
+  await page.getByRole('button', { name: 'Ajouter une question' }).click();
+  await page.getByRole('group', { name: 'Question', exact: true }).getByLabel('Français').fill('Présentez-vous');
+  await page.getByRole('button', { name: 'Modifier Présentez-vous' }).click();
+  await page.getByRole('button', { name: 'Monter Présentez-vous' }).click();
+
+  await page.getByRole('group', { name: 'Titre du dernier écran' }).getByLabel('Français').fill('Bienvenue au club');
+  await page
+    .getByRole('group', { name: 'Texte du dernier écran' })
+    .getByLabel('Français')
+    .fill('Nous vous écrivons bientôt.');
+  await page.getByRole('checkbox', { name: 'Utiliser la couleur de l’organisation' }).uncheck();
+
+  // The preview shows the questions in their order, at a phone's width.
+  await page.getByRole('button', { name: 'Téléphone' }).click();
+  const preview = page.getByTestId('editor-preview');
+  await expect(preview.getByText('Présentez-vous')).toBeVisible();
+  expect((await preview.boundingBox())?.width ?? 0).toBeLessThanOrEqual(390);
+
+  // Kept across a reload, saved, then published.
+  await expect(page.getByText('Toutes les modifications sont enregistrées.')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Rejoindre le club' })).toBeVisible();
+  await page.getByRole('button', { name: 'Publier' }).click();
+  await expect(page.getByText('Publié. Il peut recevoir des réponses dès maintenant.')).toBeVisible();
+  await expect(page.getByLabel('Lien')).toHaveValue(`http://127.0.0.1:8070/f/${key}`);
+  await expect(page.getByLabel('Intégrer sur un site')).toHaveValue(new RegExp(`/f/${key}\\?embed`));
+
+  // Someone answers it.
+  await page.goto(`/f/${key}`);
+  await expect(page.getByRole('heading', { name: 'Rejoindre le club' })).toBeVisible();
+  await page.getByRole('checkbox', { name: 'J’accepte' }).check();
+  await page.getByRole('button', { name: 'Commencer' }).click();
+  await page.getByRole('textbox', { name: 'Présentez-vous' }).fill('Je lis beaucoup.\nSurtout le soir.');
+  await page.getByRole('button', { name: 'Suivant' }).click();
+  await page.getByRole('checkbox', { name: 'Romans' }).check();
+  await page.getByRole('checkbox', { name: 'Poésie' }).check();
+  await page.getByRole('button', { name: 'Vérifier mes réponses' }).click();
+  await expect(page.getByText('Romans, Poésie')).toBeVisible();
+  await page.getByRole('button', { name: 'Envoyer' }).click();
+  await expect(page.getByRole('heading', { name: 'Bienvenue au club' })).toBeVisible();
+  await expect(page.getByText('Nous vous écrivons bientôt.')).toBeVisible();
+  await expect(page.getByText(/^FK-[0-9A-Z]{4}-[0-9A-Z]{4}$/)).toBeVisible();
+});

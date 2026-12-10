@@ -11,7 +11,18 @@ import type { AddressInfo } from 'node:net';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import pg from 'pg';
 
-import { accounts, app, FIELDKIT_BRAND, loadConfig, type Accounts, type Config, type Mail } from '../src/index.ts';
+import { contractOf, newDraft, newQuestion } from '@donka/fieldkit-core';
+
+import {
+  accounts,
+  app,
+  FIELDKIT_BRAND,
+  loadConfig,
+  store,
+  type Accounts,
+  type Config,
+  type Mail,
+} from '../src/index.ts';
 
 const DATABASE = process.env.FIELDKIT_TEST_DATABASE_URL;
 const ORIGIN = 'http://forms.test';
@@ -52,8 +63,10 @@ class Browser {
     path: string,
     body?: unknown,
     language = 'en',
+    method = body === undefined ? 'GET' : 'POST',
+    origin = ORIGIN,
   ): Promise<{ status: number; json: Record<string, unknown> }> {
-    const headers: Record<string, string> = { origin: ORIGIN, 'accept-language': language };
+    const headers: Record<string, string> = { origin, 'accept-language': language };
     if (this.cookies.size > 0) {
       headers.cookie = [...this.cookies].map(([name, value]) => `${name}=${value}`).join('; ');
     }
@@ -63,7 +76,7 @@ class Browser {
     const response = await this.server.request(
       `${ORIGIN}${path}`,
       {
-        method: body === undefined ? 'GET' : 'POST',
+        method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
       },
@@ -217,8 +230,19 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
       oidc: { issuer: provider.state.issuer, clientId: 'fieldkit', clientSecret: 'x', name: 'Bank sign-in' },
     };
     signIn = await accounts(settings, { send: (mail) => Promise.resolve(void mails.push(mail)) }, silent);
+    const contact = newDraft({ en: 'Contact', fr: 'Contact' });
+    contact.pages[0]?.questions.push({ ...newQuestion('email', new Set()), label: { en: 'Email', fr: 'E-mail' } });
+    const fixed = {
+      key: 'contact',
+      source: { kind: 'file' as const, path: 'contact.json', contract: contractOf(contact) },
+      webhook: null,
+      layout: 'questions' as const,
+      closed: null,
+      embed: [],
+    };
     server = app({
-      config: { ...base, accounts: settings },
+      config: { ...base, accounts: settings, forms: [fixed] },
+      stored: await store(signIn.pool),
       runtime: null,
       webhooks: null,
       log: silent,
@@ -421,5 +445,100 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
       name: 'Not Amina',
     });
     assert.equal(intruder.session.json.user, undefined);
+  });
+  it('lets workspace members build, publish and delete a form, served only once published (DNK-97)', async () => {
+    const owner = new Browser(server, '203.0.113.50');
+    await owner.call('/api/auth/sign-in/email', { email: 'amina@bank.example', password: 'a brand new long password' });
+    const workspace = String(
+      (await owner.call('/api/auth/organization/create', { name: 'Forms', slug: 'forms-1' })).json.id,
+    );
+    const forms = `/api/workspaces/${workspace}/forms`;
+
+    // Neither a stranger, nor someone signed out, nor another site may touch the workspace's forms.
+    const stranger = new Browser(server, '203.0.113.51');
+    await stranger.call('/api/auth/sign-in/email', {
+      email: 'kofi@bank.example',
+      password: 'kofi has a long password',
+    });
+    assert.equal((await stranger.call(forms)).status, 403);
+    assert.equal((await new Browser(server).call(forms)).status, 401);
+    const draft = newDraft({ en: 'Contact us', fr: 'Contactez-nous' });
+    const elsewhere = await owner.call(
+      forms,
+      { key: 'hello', contract: contractOf(draft) },
+      'en',
+      'POST',
+      'https://evil.example',
+    );
+    assert.equal(elsewhere.status, 403);
+
+    // A key the server's settings use stays theirs; a contract the editor cannot open is refused.
+    assert.equal((await owner.call(forms, { key: 'contact', contract: contractOf(draft) })).status, 409);
+    assert.equal((await owner.call(forms, { key: 'Bad Key', contract: contractOf(draft) })).status, 422);
+    const nested = { type: 'object', properties: { a: { type: 'object', properties: { b: { type: 'string' } } } } };
+    assert.equal((await owner.call(forms, { key: 'nested', contract: nested })).status, 422);
+
+    const created = await owner.call(forms, { key: 'hello', contract: contractOf(draft) });
+    assert.equal(created.status, 201);
+    const id = String(created.json.id);
+    assert.equal(created.json.version, null);
+    assert.equal((await owner.call(forms, { key: 'hello', contract: contractOf(draft) })).status, 409);
+
+    // A form without a question cannot be published.
+    const empty = await owner.call(`${forms}/${id}/publish`, {});
+    assert.equal(empty.status, 422);
+    assert.deepEqual(empty.json.problems, [{ key: '', problem: 'no-questions' }]);
+
+    const question = { ...newQuestion('multiple', new Set()), label: { en: 'Topics', fr: 'Sujets' }, required: true };
+    draft.pages[0]?.questions.push(question);
+    const saved = await owner.call(`${forms}/${id}`, { contract: contractOf(draft) }, 'en', 'PUT');
+    assert.equal(saved.status, 200);
+    assert.equal((await server.request('/api/forms/hello/contract')).status, 404);
+
+    const published = await owner.call(`${forms}/${id}/publish`, {});
+    assert.equal(published.status, 200);
+    assert.equal(published.json.version, 1);
+    const listed = (await (await server.request('/api/forms')).json()) as { forms: { key: string }[] };
+    assert.deepEqual(
+      listed.forms.map((form) => form.key),
+      ['contact', 'hello'],
+    );
+
+    // A respondent answers the published version with several choices.
+    const answer = (answers: unknown) =>
+      server.request(
+        '/api/forms/hello/submissions',
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answers }) },
+        { address: '203.0.113.52' },
+      );
+    assert.equal((await answer({ [question.key]: ['option_1', 'option_2'] })).status, 200);
+    assert.equal((await answer({ [question.key]: ['option_9'] })).status, 422);
+    assert.equal((await answer({ [question.key]: [] })).status, 422);
+
+    // Changes stay in the draft until the next version.
+    const changed = await owner.call(
+      `${forms}/${id}`,
+      { contract: contractOf({ ...draft, title: { en: 'New', fr: 'Nouveau' } }) },
+      'en',
+      'PUT',
+    );
+    assert.deepEqual(changed.json.title, { en: 'New', fr: 'Nouveau' });
+    const served = (await (await server.request('/api/forms/hello/contract')).json()) as {
+      contract: { 'x-donka': { form: { title: unknown } } };
+    };
+    assert.deepEqual(served.contract['x-donka'].form.title, { en: 'Contact us', fr: 'Contactez-nous' });
+
+    assert.equal((await owner.call(`${forms}/${id}`, undefined, 'en', 'DELETE')).status, 204);
+    assert.equal((await server.request('/api/forms/hello/contract')).status, 404);
+
+    const audit = await signIn.pool.query<{ action: string; actor: string | null }>(
+      `select action, actor from fieldkit_audit where workspace = $1 and action like 'form.%' order by id`,
+      [workspace],
+    );
+    assert.deepEqual(
+      audit.rows.map((row) => row.action),
+      ['form.create', 'form.save', 'form.publish', 'form.save', 'form.delete'],
+    );
+    assert.ok(audit.rows.every((row) => row.actor !== null));
   });
 });
