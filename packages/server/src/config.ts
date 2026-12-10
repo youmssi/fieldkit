@@ -99,6 +99,20 @@ export interface Config {
    * "not found". Empty answers on any, for a local trial.
    */
   publicHosts: string[];
+  /** Sign-in and workspaces (DNK-96); `null` without a database, when only forms are served. */
+  accounts: AccountsConfig | null;
+}
+
+export interface AccountsConfig {
+  databaseUrl: string;
+  /** The key session cookies and tokens are signed with. */
+  secret: string;
+  /** The address people open Fieldkit at; links in emails and the OpenID callback use it. */
+  publicUrl: string;
+  /** An `smtp://` or `smtps://` URL, and the sender of password resets and invitations. */
+  mail: { url: string; from: string };
+  /** The organisation's OpenID Connect provider; `null` for email and password only. */
+  oidc: { issuer: string; clientId: string; clientSecret: string; name: string } | null;
 }
 
 export class ConfigError extends Error {
@@ -124,6 +138,68 @@ function secret(env: Env, name: string): string {
     throw new ConfigError(`${name}: required`);
   }
   return direct;
+}
+
+function optionalSecret(env: Env, name: string): string | null {
+  return env[name] || env[`${name}_FILE`] ? secret(env, name) : null;
+}
+
+function origin(raw: string, name: string): string {
+  try {
+    const url = new URL(raw);
+    if (url.protocol === 'https:' || url.protocol === 'http:') {
+      return url.origin;
+    }
+  } catch {
+    // Reported below.
+  }
+  throw new ConfigError(`${name}: expected an http(s) address, got ${JSON.stringify(raw)}`);
+}
+
+function accounts(env: Env): AccountsConfig | null {
+  const databaseUrl = optionalSecret(env, 'FIELDKIT_DATABASE_URL');
+  if (databaseUrl === null) {
+    return null;
+  }
+  if (!/^postgres(ql)?:\/\//.test(databaseUrl)) {
+    throw new ConfigError('FIELDKIT_DATABASE_URL: expected a postgres:// URL');
+  }
+  const authSecret = secret(env, 'FIELDKIT_AUTH_SECRET');
+  if (authSecret.length < 32) {
+    throw new ConfigError('FIELDKIT_AUTH_SECRET: at least 32 characters');
+  }
+  if (!env.FIELDKIT_PUBLIC_URL) {
+    throw new ConfigError('FIELDKIT_PUBLIC_URL: required with a database, e.g. https://forms.example.org');
+  }
+  const mailUrl = secret(env, 'FIELDKIT_SMTP_URL');
+  if (!/^smtps?:\/\//.test(mailUrl)) {
+    throw new ConfigError('FIELDKIT_SMTP_URL: expected an smtp:// or smtps:// URL');
+  }
+  const from = env.FIELDKIT_MAIL_FROM;
+  if (!from || !/^[^\s@]+@[^\s@]+$|<[^\s@]+@[^\s@]+>$/.test(from)) {
+    throw new ConfigError('FIELDKIT_MAIL_FROM: required with a database, e.g. "Forms <forms@example.org>"');
+  }
+  let oidc: AccountsConfig['oidc'] = null;
+  if (env.FIELDKIT_OIDC_ISSUER) {
+    const clientId = env.FIELDKIT_OIDC_CLIENT_ID;
+    if (!clientId) {
+      throw new ConfigError('FIELDKIT_OIDC_CLIENT_ID: required with FIELDKIT_OIDC_ISSUER');
+    }
+    oidc = {
+      issuer: env.FIELDKIT_OIDC_ISSUER.replace(/\/+$/, ''),
+      clientId,
+      clientSecret: secret(env, 'FIELDKIT_OIDC_CLIENT_SECRET'),
+      name: env.FIELDKIT_OIDC_NAME || 'your organisation',
+    };
+    origin(oidc.issuer, 'FIELDKIT_OIDC_ISSUER');
+  }
+  return {
+    databaseUrl,
+    secret: authSecret,
+    publicUrl: origin(env.FIELDKIT_PUBLIC_URL, 'FIELDKIT_PUBLIC_URL'),
+    mail: { url: mailUrl, from },
+    oidc,
+  };
 }
 
 function positive(env: Env, name: string, fallback: number): number {
@@ -413,5 +489,6 @@ export function loadConfig(env: Env): Config {
     logo: logo(env),
     portal: portal(env),
     publicHosts: publicHosts(env),
+    accounts: accounts(env),
   };
 }
