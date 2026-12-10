@@ -18,11 +18,6 @@ export default defineConfig(
     },
   },
   {
-    // Plain JavaScript test helpers are not type-checked.
-    files: ['**/*.mjs'],
-    extends: [tseslint.configs.disableTypeChecked],
-  },
-  {
     rules: {
       '@typescript-eslint/restrict-template-expressions': ['error', { allowNumber: true }],
       // node:test runs the promises describe and it return
@@ -31,5 +26,10 @@ export default defineConfig(
         { allowForKnownSafeCalls: [{ from: 'package', package: 'node:test', name: ['describe', 'it'] }] },
       ],
     },
+  },
+  {
+    // Plain JavaScript test helpers are not type-checked.
+    files: ['**/*.mjs'],
+    extends: [tseslint.configs.disableTypeChecked],
   },
 );

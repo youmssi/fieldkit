@@ -1,6 +1,7 @@
 // A stand-in for the Donka Runtime in the browser journey: the rules document and evaluate routes,
 // behind the same token header. Its decision returns a reason that must never reach the page.
 import { createServer } from 'node:http';
+import process from 'node:process';
 const contract = {
   type: 'object',
   required: ['sector', 'salary', 'domiciled', 'loan'],
