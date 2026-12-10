@@ -55,6 +55,7 @@ never asked, and the answers to questions no longer asked are left out of what i
 | `FIELDKIT_TRUSTED_PROXIES`                                  | Proxies whose `X-Forwarded-For` names the client, comma-separated                                                                                                                                                                                                                                                                                                                               | none                       |
 | `FIELDKIT_PORTAL`                                           | `{"headline":{"en":"…","fr":"…"},"consent":{"en":"…","fr":"…"}}`: the portal's title, and the consent an applicant accepts before starting; no consent is asked when it is unset                                                                                                                                                                                                                | none                       |
 | `FIELDKIT_PUBLIC_HOSTS`                                     | The domains the portal answers on, comma-separated (`forms.bank.example`); any other host gets a "no form here" page                                                                                                                                                                                                                                                                            | any host                   |
+| `FIELDKIT_CUSTOM_DOMAINS_TARGET`                            | Hosted Fieldkit: the name owners point their own domains at (`portals.fieldkit.example`); turns on the owners' domains (needs `FIELDKIT_DATABASE_URL`)                                                                                                                                                                                                                                          | none                       |
 | `FIELDKIT_CONTRACT_TTL_SECONDS`                             | How long a Donka contract is reused before it is read again                                                                                                                                                                                                                                                                                                                                     | `60`                       |
 | `FIELDKIT_RUNTIME_TIMEOUT_SECONDS`                          | Timeout for each Runtime call and webhook attempt                                                                                                                                                                                                                                                                                                                                               | `10`                       |
 
@@ -130,6 +131,44 @@ stays theirs. A form from Donka Studio or another tool opens read-only. Each cha
 | `GET`, `POST /api/workspaces/{workspace}/forms`               | The workspace's forms; a new one from `{ key, contract }`                        |
 | `GET`, `PUT`, `DELETE /api/workspaces/{workspace}/forms/{id}` | One form's draft; `PUT { contract, key? }` saves it, `409` when the key is taken |
 | `POST /api/workspaces/{workspace}/forms/{id}/publish`         | Publishes the draft as the next version; `422` lists what is missing             |
+
+### A workspace's own domain
+
+On a hosted Fieldkit (`FIELDKIT_CUSTOM_DOMAINS_TARGET` set), a workspace's owners add the
+organisation's domain on the account page. They prove it with a DNS TXT record
+(`_fieldkit.<domain>` holding `fieldkit-verify=<token>`) and point it at the target with a CNAME.
+Once proven, the domain shows the workspace's portal: only its published forms, in its brand.
+Each step is audited. Editors do not manage domains.
+
+Fieldkit runs behind [Caddy](https://caddyserver.com) with on-demand TLS: Caddy asks
+`/api/tls/ask?domain=<domain>` before it obtains a certificate. The answer is `200` only for a
+proven domain or one in `FIELDKIT_PUBLIC_HOSTS`, so no certificate is issued for a domain nobody
+proved.
+
+```caddyfile
+{
+	on_demand_tls {
+		ask http://fieldkit:8070/api/tls/ask
+	}
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+	reverse_proxy fieldkit:8070
+}
+```
+
+Set `FIELDKIT_TRUSTED_PROXIES` to Caddy's address so Fieldkit reads the visitor's domain.
+
+| Route                                               | What it does                                             |
+| --------------------------------------------------- | -------------------------------------------------------- |
+| `GET /api/workspaces/{id}/domains`                  | The workspace's domains, each with its TXT record to add |
+| `POST /api/workspaces/{id}/domains`                 | Adds `{ domain }`; `409` when another workspace added it |
+| `POST /api/workspaces/{id}/domains/{domain}/verify` | Checks the TXT record; `422 not_proven` until it is seen |
+| `DELETE /api/workspaces/{id}/domains/{domain}`      | Removes the domain; Caddy then gets no new certificate   |
+| `GET /api/tls/ask?domain=`                          | Caddy's question: `200` for a domain Fieldkit serves     |
 
 ### A workspace's brand
 

@@ -39,6 +39,7 @@ const base: Config = {
   logo: null,
   portal: { headline: null, consent: null },
   publicHosts: [],
+  customDomains: null,
   host: '127.0.0.1',
   port: 8070,
   rateLimit: 20,
@@ -218,6 +219,7 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
   let server: ReturnType<typeof app>;
   let forms: Store;
   let provider: Awaited<ReturnType<typeof identityProvider>>;
+  let accountSettings: NonNullable<Config['accounts']>;
 
   before(async () => {
     provider = await identityProvider();
@@ -232,6 +234,7 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
       mail: { url: 'smtp://unused', from: 'forms@forms.test' },
       oidc: { issuer: provider.state.issuer, clientId: 'fieldkit', clientSecret: 'x', name: 'Bank sign-in' },
     };
+    accountSettings = settings;
     signIn = await accounts(settings, { send: (mail) => Promise.resolve(void mails.push(mail)) }, silent);
     const contact = newDraft({ en: 'Contact', fr: 'Contact' });
     contact.pages[0]?.questions.push({ ...newQuestion('email', new Set()), label: { en: 'Email', fr: 'E-mail' } });
@@ -726,6 +729,119 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
     assert.deepEqual(
       audit.rows.map((row) => row.action),
       ['workspace.brand', 'workspace.brand', 'workspace.brand.remove'],
+    );
+  });
+
+  it('lets a workspace owner prove a domain of their own, which then shows only its forms (DNK-99)', async () => {
+    const records = new Map<string, string[][]>();
+    const hosted = app({
+      config: { ...base, accounts: accountSettings, customDomains: { target: 'portals.fieldkit.example' } },
+      stored: forms,
+      runtime: null,
+      webhooks: null,
+      log: silent,
+      remote: (context) => (context.env as { address?: string } | undefined)?.address,
+      accounts: signIn,
+      resolveTxt: (name) => {
+        const found = records.get(name);
+        return found === undefined ? Promise.reject(new Error('ENOTFOUND')) : Promise.resolve(found);
+      },
+    });
+    const owner = new Browser(hosted, '203.0.113.90');
+    await owner.call('/api/auth/sign-in/email', { email: 'amina@bank.example', password: 'a brand new long password' });
+    const workspace = String(
+      (await owner.call('/api/auth/organization/create', { name: 'Portail', slug: 'portail-1' })).json.id,
+    );
+    const other = String(
+      (await owner.call('/api/auth/organization/create', { name: 'Autre', slug: 'autre-1' })).json.id,
+    );
+    const draft = newDraft({ en: 'Request', fr: 'Demande' });
+    draft.pages[0]?.questions.push({ ...newQuestion('short', new Set()), label: { en: 'Name', fr: 'Nom' } });
+    const id = String(
+      (await owner.call(`/api/workspaces/${workspace}/forms`, { key: 'demande', contract: contractOf(draft) })).json.id,
+    );
+    assert.equal((await owner.call(`/api/workspaces/${workspace}/forms/${id}/publish`, {})).status, 200);
+    const domains = `/api/workspaces/${workspace}/domains`;
+
+    // Without hosted domains, owners add none.
+    assert.equal((await new Browser(hosted, '203.0.113.93').call(domains)).status, 401);
+    const plain = new Browser(server, '203.0.113.91');
+    plain.cookies = owner.cookies;
+    assert.equal((await plain.call(domains)).status, 404);
+
+    // An owner adds a domain: it is named, refused when it is not theirs to add, and must be proven.
+    assert.equal((await owner.call(domains, { domain: 'localhost' })).status, 400);
+    assert.equal((await owner.call(domains, { domain: 'portals.fieldkit.example' })).status, 400);
+    const added = await owner.call(domains, { domain: 'Formulaires.Coop.Example.' });
+    assert.equal(added.status, 201);
+    assert.equal(added.json.domain, 'formulaires.coop.example');
+    assert.equal(added.json.verified, false);
+    const proof = added.json.proof as { name: string; value: string };
+    assert.equal(proof.name, '_fieldkit.formulaires.coop.example');
+    assert.match(proof.value, /^fieldkit-verify=[0-9a-f]{32}$/);
+    assert.equal(
+      (await owner.call(`/api/workspaces/${other}/domains`, { domain: 'formulaires.coop.example' })).status,
+      409,
+    );
+    assert.deepEqual((await owner.call(domains)).json, {
+      target: 'portals.fieldkit.example',
+      domains: [{ domain: 'formulaires.coop.example', verified: false, proof }],
+    });
+
+    // No certificate and no portal of its own until the TXT record proves it.
+    const ask = (domain: string) => hosted.request(`http://fieldkit:8070/api/tls/ask?domain=${domain}`);
+    assert.equal((await ask('formulaires.coop.example')).status, 404);
+    const verify = `${domains}/formulaires.coop.example/verify`;
+    assert.equal((await owner.call(verify, {})).status, 422);
+    records.set(proof.name, [['fieldkit-verify=wrong']]);
+    assert.equal((await owner.call(verify, {})).status, 422);
+    records.set(proof.name, [['v=spf1 -all'], [proof.value.slice(0, 20), proof.value.slice(20)]]);
+    const verified = await owner.call(verify, {});
+    assert.equal(verified.status, 200);
+    assert.equal(verified.json.verified, true);
+    assert.equal((await ask('formulaires.coop.example')).status, 200);
+    assert.equal((await ask('elsewhere.example')).status, 404);
+
+    // On its domain, the portal lists only the workspace's forms.
+    const listed = await hosted.request('http://formulaires.coop.example/api/forms');
+    assert.deepEqual(
+      ((await listed.json()) as { forms: { key: string }[] }).forms.map((form) => form.key),
+      ['demande'],
+    );
+    assert.equal((await hosted.request('http://formulaires.coop.example/api/forms/contact/contract')).status, 404);
+    assert.equal((await hosted.request('http://formulaires.coop.example/api/forms/demande/contract')).status, 200);
+    // The whole portal on that domain wears the workspace's brand.
+    const brand = { name: 'Coop Portail', primary: '#1b5e20' };
+    assert.equal((await owner.call(`/api/workspaces/${workspace}/brand`, { brand }, 'en', 'PUT')).status, 200);
+    assert.match(
+      await (await hosted.request('http://formulaires.coop.example/brand.css')).text(),
+      /--primary: #1b5e20;/,
+    );
+    assert.deepEqual(
+      ((await (await hosted.request('http://formulaires.coop.example/api/brand')).json()) as { name: unknown }).name,
+      { en: 'Coop Portail', fr: 'Coop Portail' },
+    );
+    assert.equal(await (await hosted.request(`${ORIGIN}/brand.css`)).text(), '');
+
+    // An editor of the workspace does not manage its domains.
+    const editor = new Browser(hosted, '203.0.113.92');
+    await editor.call('/api/auth/sign-in/email', { email: 'kofi@bank.example', password: 'kofi has a long password' });
+    const kofi = await signIn.pool.query<{ id: string }>(`select id from "user" where email = 'kofi@bank.example'`);
+    await signIn.pool.query(
+      `insert into member (id, "organizationId", "userId", role, "createdAt") values ('portail-editor', $1, $2, 'editor', now())`,
+      [workspace, kofi.rows[0]?.id],
+    );
+    assert.equal((await editor.call(domains)).status, 403);
+
+    assert.equal((await owner.call(`${domains}/formulaires.coop.example`, undefined, 'en', 'DELETE')).status, 204);
+    assert.equal((await ask('formulaires.coop.example')).status, 404);
+    const audit = await signIn.pool.query<{ action: string }>(
+      `select action from fieldkit_audit where workspace = $1 and action like 'workspace.domain%' order by id`,
+      [workspace],
+    );
+    assert.deepEqual(
+      audit.rows.map((row) => row.action),
+      ['workspace.domain.add', 'workspace.domain.verify', 'workspace.domain.remove'],
     );
   });
 

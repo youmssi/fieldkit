@@ -21,6 +21,7 @@ import { applyAppearance, brand, FIELDKIT, type BrandSummary } from './brand.ts'
 import { FormEditor, FormsList } from './editor.tsx';
 import { Responses } from './responses.tsx';
 import { WorkspaceBrand } from './workspace-brand.tsx';
+import { WorkspaceDomains } from './workspace-domains.tsx';
 
 export const auth = createAuthClient({ basePath: '/api/auth', plugins: [organizationClient()] });
 
@@ -802,6 +803,8 @@ function Home({ words, session, locale }: { words: Words; session: Session; loca
       <FormsList workspace={workspace.id} locale={locale} />
 
       <WorkspaceBrand workspace={workspace.id} name={workspace.name} locale={locale} />
+
+      <WorkspaceDomains workspace={workspace.id} locale={locale} />
 
       <div className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold">{words.members}</h2>

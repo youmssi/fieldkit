@@ -6,7 +6,7 @@
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 
-import type { Hono } from 'hono';
+import type { Env, Hono } from 'hono';
 
 import { frameAncestors } from './portal.ts';
 
@@ -44,8 +44,8 @@ const POLICY = [
 /** The policy of a page no other site may embed. */
 export const CONTENT_SECURITY_POLICY = contentSecurityPolicy();
 
-export function servePage(
-  server: Hono,
+export function servePage<E extends Env>(
+  server: Hono<E>,
   folder: string,
   embedders: (path: string) => Promise<string[]> = () => Promise.resolve([]),
 ): void {

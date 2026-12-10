@@ -101,6 +101,11 @@ export interface Config {
    * "not found". Empty answers on any, for a local trial.
    */
   publicHosts: string[];
+  /**
+   * Hosted Fieldkit (DNK-99): owners add their own domains and point them at `target`; a domain
+   * proven by its DNS TXT record shows the workspace's portal. `null` when owners add none.
+   */
+  customDomains: { target: string } | null;
   /** Sign-in and workspaces (DNK-96); `null` without a database, when only forms are served. */
   accounts: AccountsConfig | null;
 }
@@ -436,6 +441,22 @@ function publicHosts(env: Env): string[] {
   return hosts;
 }
 
+function customDomains(env: Env, accounts: AccountsConfig | null): Config['customDomains'] {
+  const target = env.FIELDKIT_CUSTOM_DOMAINS_TARGET?.trim().toLowerCase();
+  if (!target) {
+    return null;
+  }
+  if (!HOST.test(target) || target.includes(':')) {
+    throw new ConfigError(`FIELDKIT_CUSTOM_DOMAINS_TARGET: ${JSON.stringify(target)} is not a domain name`);
+  }
+  if (accounts === null) {
+    throw new ConfigError(
+      'FIELDKIT_CUSTOM_DOMAINS_TARGET: needs FIELDKIT_DATABASE_URL, where owners add their domains',
+    );
+  }
+  return { target };
+}
+
 function delays(env: Env): number[] {
   const raw = env.FIELDKIT_WEBHOOK_RETRY_SECONDS ?? '0,5,30,120,600';
   const values = raw.split(',').map((part) => Number(part.trim()));
@@ -467,6 +488,7 @@ export function loadConfig(env: Env): Config {
     }
     runtime = { url: url.replace(/\/+$/, ''), token: secret(env, 'FIELDKIT_RUNTIME_TOKEN') };
   }
+  const owners = accounts(env);
   return {
     forms: listed,
     catalogues,
@@ -491,6 +513,7 @@ export function loadConfig(env: Env): Config {
     logo: logo(env),
     portal: portal(env),
     publicHosts: publicHosts(env),
-    accounts: accounts(env),
+    customDomains: customDomains(env, owners),
+    accounts: owners,
   };
 }
