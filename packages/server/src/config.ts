@@ -39,6 +39,8 @@ export interface FormSetting {
   closed: Texts | null;
   /** Sites allowed to show the form in an iframe (`frame-ancestors`); none by default. */
   embed: string[];
+  /** A form built in the editor: its responses are kept by Fieldkit (DNK-98). */
+  stored?: { id: string; version: number };
 }
 
 export interface Texts {

@@ -19,6 +19,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 
 import { applyAppearance, brand, FIELDKIT, type BrandSummary } from './brand.ts';
 import { FormEditor, FormsList } from './editor.tsx';
+import { Responses } from './responses.tsx';
 
 export const auth = createAuthClient({ basePath: '/api/auth', plugins: [organizationClient()] });
 
@@ -162,7 +163,8 @@ export type AccountRoute =
   | { kind: 'forgot' }
   | { kind: 'reset'; token: string; expired: boolean }
   | { kind: 'invitation'; id: string }
-  | { kind: 'form'; workspace: string; id: string };
+  | { kind: 'form'; workspace: string; id: string }
+  | { kind: 'responses'; workspace: string; id: string };
 
 /** Where to go after signing in: only a page of this area, never another site. */
 function nextOf(search: URLSearchParams): string {
@@ -176,9 +178,9 @@ export function accountRouteOf(path: string, query: string): AccountRoute {
   if (invitation?.[1] !== undefined) {
     return { kind: 'invitation', id: invitation[1] };
   }
-  const form = /^\/account\/workspaces\/([A-Za-z0-9_-]+)\/forms\/([A-Za-z0-9_-]+)\/?$/.exec(path);
+  const form = /^\/account\/workspaces\/([A-Za-z0-9_-]+)\/forms\/([A-Za-z0-9_-]+)(\/responses)?\/?$/.exec(path);
   if (form?.[1] !== undefined && form[2] !== undefined) {
-    return { kind: 'form', workspace: form[1], id: form[2] };
+    return { kind: form[3] === undefined ? 'form' : 'responses', workspace: form[1], id: form[2] };
   }
   switch (path.replace(/\/+$/, '')) {
     case '/account/sign-in':
@@ -300,13 +302,15 @@ export function Account() {
     body = <Invitation words={words} id={route.id} />;
   } else if (route.kind === 'form') {
     body = <FormEditor workspace={route.workspace} id={route.id} locale={locale} />;
+  } else if (route.kind === 'responses') {
+    body = <Responses workspace={route.workspace} id={route.id} locale={locale} />;
   } else {
     body = <Home words={words} session={session} locale={locale} />;
   }
 
   return (
     <main
-      className={`mx-auto flex min-h-screen w-full flex-col gap-8 px-4 py-8 sm:py-12 ${route.kind === 'form' ? 'max-w-6xl' : 'max-w-2xl'}`}
+      className={`mx-auto flex min-h-screen w-full flex-col gap-8 px-4 py-8 sm:py-12 ${route.kind === 'form' || route.kind === 'responses' ? 'max-w-6xl' : 'max-w-2xl'}`}
     >
       <header className="flex items-center justify-between gap-4">
         <a href="/account" className="flex min-w-0 items-center gap-3">

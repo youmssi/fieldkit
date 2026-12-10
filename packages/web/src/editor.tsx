@@ -148,6 +148,18 @@ const WORDS = {
     removeChoice: (index: number) => `Remove choice ${String(index + 1)}`,
     choiceUp: (index: number) => `Move choice ${String(index + 1)} up`,
     choiceDown: (index: number) => `Move choice ${String(index + 1)} down`,
+    responsesLink: (count: number) => (count === 1 ? '1 response' : `${String(count)} responses`),
+    retention: 'Keep responses for',
+    retentionHint: 'Older responses are deleted automatically.',
+    days: {
+      30: '30 days',
+      90: '3 months',
+      180: '6 months',
+      365: '12 months',
+      730: '2 years',
+      1825: '5 years',
+      3650: '10 years',
+    } as Record<number, string>,
     preview: 'Preview',
     computer: 'Computer',
     phone: 'Phone',
@@ -252,6 +264,18 @@ const WORDS = {
     removeChoice: (index: number) => `Supprimer le choix ${String(index + 1)}`,
     choiceUp: (index: number) => `Monter le choix ${String(index + 1)}`,
     choiceDown: (index: number) => `Descendre le choix ${String(index + 1)}`,
+    responsesLink: (count: number) => (count <= 1 ? `${String(count)} réponse` : `${String(count)} réponses`),
+    retention: 'Conserver les réponses',
+    retentionHint: 'Les réponses plus anciennes sont supprimées automatiquement.',
+    days: {
+      30: '30 jours',
+      90: '3 mois',
+      180: '6 mois',
+      365: '12 mois',
+      730: '2 ans',
+      1825: '5 ans',
+      3650: '10 ans',
+    } as Record<number, string>,
     preview: 'Aperçu',
     computer: 'Ordinateur',
     phone: 'Téléphone',
@@ -303,6 +327,8 @@ interface Summary {
   updatedAt: string;
   version: number | null;
   publishedAt: string | null;
+  retentionDays: number;
+  responses: number;
 }
 
 interface Stored extends Summary {
@@ -315,7 +341,7 @@ interface Reply<T> {
   error: string | null;
 }
 
-async function call<T>(path: string, method = 'GET', body?: unknown): Promise<Reply<T>> {
+export async function call<T>(path: string, method = 'GET', body?: unknown): Promise<Reply<T>> {
   try {
     const response = await fetch(path, {
       method,
@@ -332,11 +358,11 @@ async function call<T>(path: string, method = 'GET', body?: unknown): Promise<Re
   }
 }
 
-const formsPath = (workspace: string) => `/api/workspaces/${encodeURIComponent(workspace)}/forms`;
+export const formsPath = (workspace: string) => `/api/workspaces/${encodeURIComponent(workspace)}/forms`;
 export const editorPath = (workspace: string, id: string) =>
   `/account/workspaces/${encodeURIComponent(workspace)}/forms/${encodeURIComponent(id)}`;
 
-function titleText(title: unknown, locale: Locale, fallback: string): string {
+export function titleText(title: unknown, locale: Locale, fallback: string): string {
   if (typeof title === 'object' && title !== null && 'en' in title && 'fr' in title) {
     const value = text(title as Texts, locale);
     return value === '' ? fallback : value;
@@ -404,11 +430,22 @@ export function FormsList({ workspace, locale }: { workspace: string; locale: Lo
                         </div>
                       </TableCell>
                       <TableCell>
-                        {form.version === null ? (
-                          <Badge variant="secondary">{words.draft}</Badge>
-                        ) : (
-                          <Badge>{words.publishedVersion(form.version)}</Badge>
-                        )}
+                        <div className="flex flex-col items-start gap-1">
+                          {form.version === null ? (
+                            <Badge variant="secondary">{words.draft}</Badge>
+                          ) : (
+                            <Badge>{words.publishedVersion(form.version)}</Badge>
+                          )}
+                          {form.version === null ? null : (
+                            <a
+                              className="text-sm underline"
+                              href={`${editorPath(workspace, form.id)}/responses`}
+                              aria-label={`${words.responsesLink(form.responses)} · ${title}`}
+                            >
+                              {words.responsesLink(form.responses)}
+                            </a>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className="text-right">
                         <Button asChild variant="ghost">
@@ -429,7 +466,7 @@ export function FormsList({ workspace, locale }: { workspace: string; locale: Lo
   );
 }
 
-function Notice({ children, tone = 'status' }: { children: ReactNode; tone?: 'status' | 'alert' }) {
+export function Notice({ children, tone = 'status' }: { children: ReactNode; tone?: 'status' | 'alert' }) {
   return (
     <Alert role={tone} variant={tone === 'alert' ? 'destructive' : 'default'}>
       <AlertDescription>{children}</AlertDescription>
@@ -442,6 +479,7 @@ interface Kept {
   base: string;
   key: string;
   draft: Draft;
+  retention?: number;
 }
 
 function readKept(id: string): Kept | null {
@@ -473,6 +511,7 @@ export function FormEditor({ workspace, id, locale }: { workspace: string; id: s
   const [stored, setStored] = useState<Stored | null | undefined>(undefined);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [key, setKey] = useState('');
+  const [retention, setRetention] = useState(365);
   const [state, setState] = useState<SaveState>('saved');
   const [restored, setRestored] = useState(false);
   const [published, setPublished] = useState(false);
@@ -493,22 +532,25 @@ export function FormEditor({ workspace, id, locale }: { workspace: string; id: s
       if (opened !== null && kept !== null && kept.base === form.updatedAt) {
         setDraft(kept.draft);
         setKey(kept.key);
+        setRetention(kept.retention ?? form.retentionDays);
         setState('unsaved');
         setRestored(true);
       } else {
         writeKept(id, null);
         setDraft(opened);
         setKey(form.key);
+        setRetention(form.retentionDays);
       }
     });
   }, [path, id]);
 
-  function change(next: Draft, nextKey = key) {
+  function change(next: Draft, nextKey = key, days = retention) {
     setDraft(next);
     setKey(nextKey);
+    setRetention(days);
     setState('unsaved');
     setPublished(false);
-    writeKept(id, { base: base.current, key: nextKey, draft: next });
+    writeKept(id, { base: base.current, key: nextKey, draft: next, retention: days });
   }
 
   // Saved a moment after the last change.
@@ -518,7 +560,7 @@ export function FormEditor({ workspace, id, locale }: { workspace: string; id: s
     }
     const timer = window.setTimeout(() => {
       setState('saving');
-      void call<Stored>(path, 'PUT', { contract: contractOf(draft), key }).then((reply) => {
+      void call<Stored>(path, 'PUT', { contract: contractOf(draft), key, retentionDays: retention }).then((reply) => {
         if (reply.data !== null) {
           base.current = reply.data.updatedAt;
           setStored(reply.data);
@@ -532,7 +574,7 @@ export function FormEditor({ workspace, id, locale }: { workspace: string; id: s
     return () => {
       window.clearTimeout(timer);
     };
-  }, [state, draft, key, path, id]);
+  }, [state, draft, key, retention, path, id]);
 
   if (stored === undefined) {
     return <p className="text-muted-foreground">{words.loading}</p>;
@@ -586,9 +628,14 @@ export function FormEditor({ workspace, id, locale }: { workspace: string; id: s
   return (
     <section className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <a className="text-sm underline" href="/account">
-          {words.back}
-        </a>
+        <div className="flex flex-wrap items-center gap-4">
+          <a className="text-sm underline" href="/account">
+            {words.back}
+          </a>
+          <a className="text-sm underline" href={`${editorPath(workspace, id)}/responses`}>
+            {words.responsesLink(stored.responses)}
+          </a>
+        </div>
         <p
           className={`text-sm ${state === 'failed' || state === 'key-taken' ? 'text-destructive' : 'text-muted-foreground'}`}
           role="status"
@@ -613,6 +660,13 @@ export function FormEditor({ workspace, id, locale }: { workspace: string; id: s
           <div className="flex min-w-0 flex-col gap-8">
             <Settings words={words} draft={draft} formKey={key} keyValid={keyValid} onChange={change} />
             <Pages words={words} locale={locale} draft={draft} onChange={change} />
+            <Retention
+              words={words}
+              days={retention}
+              onChange={(days) => {
+                change(draft, key, days);
+              }}
+            />
             <Publish
               words={words}
               problems={problems}
@@ -767,6 +821,39 @@ function Settings({
         }}
       />
     </section>
+  );
+}
+
+const RETENTIONS = [30, 90, 180, 365, 730, 1825, 3650];
+
+/** How long the form keeps its responses (DNK-98). */
+function Retention({ words, days, onChange }: { words: Words; days: number; onChange: (days: number) => void }) {
+  const id = useId();
+  const choices = RETENTIONS.includes(days) ? RETENTIONS : [...RETENTIONS, days].sort((a, b) => a - b);
+  return (
+    <Field className="max-w-xs">
+      <FieldLabel htmlFor={id}>{words.retention}</FieldLabel>
+      <Select
+        value={String(days)}
+        onValueChange={(value) => {
+          onChange(Number(value));
+        }}
+      >
+        <SelectTrigger id={id} aria-describedby={`${id}-hint`}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {choices.map((each) => (
+            <SelectItem key={each} value={String(each)}>
+              {words.days[each] ?? String(each)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <p id={`${id}-hint`} className="text-sm text-muted-foreground">
+        {words.retentionHint}
+      </p>
+    </Field>
   );
 }
 
