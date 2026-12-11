@@ -248,6 +248,26 @@ cap before the workbook is read, whatever sizes the archive claims.
 | `GET /api/workspaces/{workspace}/forms/{id}/xlsform` | The draft as a workbook                               |
 | `GET /api/forms/{key}/xlsform`                       | A served form as a workbook                           |
 
+### Self-service and assisted modes
+
+`FIELDKIT_MODES` lists how a Donka form may be filled: `self_service` (the default), where the
+applicant answers alone and the questions that identify a person are left out, and `assisted`,
+where a branch agent fills the whole form with the client (DNK-93). Both may be listed, separated
+by a comma.
+
+| Variable                    | Meaning                                                                      | Default        |
+| --------------------------- | ---------------------------------------------------------------------------- | -------------- |
+| `FIELDKIT_MODES`            | `self_service`, `assisted` or both                                           | `self_service` |
+| `FIELDKIT_AGENTS_WORKSPACE` | The slug of the workspace whose members are agents; required with `assisted` | none           |
+
+The assisted mode needs owners' accounts (`FIELDKIT_DATABASE_URL`). An agent is a member of the
+agents' workspace who turned on the second step under **Account** (an authenticator app, with
+backup codes) and signed in with it in the current session; a session opened without it does not
+make an agent. With `self_service` left out, people who are not agents are asked to sign in. The
+agent's answers are not kept in the browser; the submission carries the agent's mode and language,
+the log names the agent, and with `FIELDKIT_STUDIO_URL` the result offers a link that opens the
+request in Studio. Serve an assisted-only Fieldkit on the bank's internal network.
+
 ### Sending requests to Studio
 
 With `FIELDKIT_STUDIO_URL`, each request the Runtime answered goes to Donka Studio's intake route

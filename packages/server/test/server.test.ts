@@ -79,6 +79,7 @@ const rulesDocument = {
 const config: Config = {
   runtime: { url: 'http://runtime.internal', token: 'dnk_rt_secret' },
   studio: null,
+  modes: { selfService: true, assisted: null },
   catalogues: [],
   forms: [
     {

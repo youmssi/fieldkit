@@ -3,11 +3,14 @@
  * sign-out, password reset by email, the organisation's OpenID Connect provider, and workspaces
  * whose members are owners or editors. Respondents never sign in. Every change to a workspace is
  * written to `fieldkit_audit` with who made it.
+ *
+ * A second sign-in step (an authenticator app's code, or a backup code) can be turned on by each
+ * account. A session opened through it says so (`secondStep`): branch agents need one (DNK-93).
  */
 import { hash, verify } from '@node-rs/argon2';
 import { betterAuth } from 'better-auth';
 import { getMigrations } from 'better-auth/db/migration';
-import { genericOAuth, organization } from 'better-auth/plugins';
+import { genericOAuth, organization, twoFactor } from 'better-auth/plugins';
 import { createAccessControl } from 'better-auth/plugins/access';
 import { defaultStatements, memberAc, ownerAc } from 'better-auth/plugins/organization/access';
 import { createTransport } from 'nodemailer';
@@ -125,9 +128,25 @@ function options(config: AccountsConfig, pool: pg.Pool, mailer: Mailer, log: Acc
     },
     // Another identity never takes over an account that uses the same email.
     account: { accountLinking: { enabled: false } },
+    session: {
+      additionalFields: { secondStep: { type: 'boolean' as const, defaultValue: false, input: false } },
+    },
+    databaseHooks: {
+      session: {
+        create: {
+          // Only a session opened by proving the second step counts as one, never a remembered
+          // device or the organisation's provider.
+          before: (session: Record<string, unknown>, context: { path?: string } | null) =>
+            Promise.resolve({
+              data: { ...session, secondStep: SECOND_STEP_PATHS.has(context?.path ?? '') },
+            }),
+        },
+      },
+    },
     // Reset links are kept as hashes: a copy of the database cannot be used to reset a password.
     verification: { storeIdentifier: 'hashed' as const },
     plugins: [
+      twoFactor({ issuer: 'Fieldkit' }),
       organization({
         ac: access,
         roles: ROLES,
@@ -160,6 +179,15 @@ function options(config: AccountsConfig, pool: pg.Pool, mailer: Mailer, log: Acc
           ]),
     ],
   };
+}
+
+/** The routes that open a session by proving the second step. */
+const SECOND_STEP_PATHS = new Set(['/two-factor/verify-totp', '/two-factor/verify-backup-code']);
+
+/** A branch agent: a member of the agents' workspace, signed in with the second step. */
+export interface Agent {
+  name: string;
+  email: string;
 }
 
 const AUDIT_TABLE = `
@@ -278,6 +306,18 @@ export async function accounts(config: AccountsConfig, mailer: Mailer, log: Acco
       const response = await auth.handler(forwarded);
       await audit(copy, response, name, session?.user.id ?? null);
       return response;
+    },
+    /** The agent the request comes from, or `null`: not signed in, no second step, not a member. */
+    async agent(headers: Headers, workspace: string): Promise<Agent | null> {
+      const session = await auth.api.getSession({ headers }).catch(() => null);
+      if (session === null || (session.session as { secondStep?: unknown }).secondStep !== true) {
+        return null;
+      }
+      const member = await pool.query(
+        'select 1 from member m join organization o on o.id = m."organizationId" where o.slug = $1 and m."userId" = $2',
+        [workspace, session.user.id],
+      );
+      return member.rowCount === 0 ? null : { name: session.user.name, email: session.user.email };
     },
     async close(): Promise<void> {
       await pool.end();
