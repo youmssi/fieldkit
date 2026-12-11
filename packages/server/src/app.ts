@@ -10,6 +10,7 @@ import {
   contractOf,
   ContractError,
   draftFromXlsForm,
+  layoutOf,
   present,
   presentation,
   readContract,
@@ -152,7 +153,7 @@ export function app({
             key: form.key,
             source: { kind: 'file', path: `editor:${form.key}`, contract: form.contract },
             webhook: null,
-            layout: 'questions',
+            layout: null,
             closed: null,
             // A form built in the editor may be embedded on any site served over HTTPS.
             embed: ['https:'],
@@ -919,7 +920,9 @@ export function app({
         contract,
         selfService: donka && filler.agent === null,
         decides: donka,
-        layout: setting.layout,
+        // The form's own setting, else its owner's in the contract, else the mode's (DNK-101):
+        // one question per screen for the public, pages for a branch agent.
+        layout: setting.layout ?? layoutOf(contract) ?? (filler.agent === null ? 'questions' : 'pages'),
         closed: setting.closed,
       });
     } catch (error) {

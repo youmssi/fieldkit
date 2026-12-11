@@ -6,7 +6,7 @@
  */
 import { readFileSync } from 'node:fs';
 
-import { ContractError, readContract } from '@donka/fieldkit-core';
+import { ContractError, LAYOUTS, readContract, type Layout } from '@donka/fieldkit-core';
 
 import { BrandError, FIELDKIT_BRAND, LOGO_MAX_BYTES, readBrand, type Brand } from './brand.ts';
 import { fileURLToPath } from 'node:url';
@@ -33,8 +33,11 @@ export interface FormSetting {
   source: DonkaSource | FileSource;
   /** Where each submission is also sent, signed; `null` for none. */
   webhook: string | null;
-  /** How the public page asks: one question per screen (the default) or pages of questions. */
-  layout: Layout;
+  /**
+   * How the page asks: one question per screen or pages of questions; `null` leaves it to the
+   * contract's `x-donka.form.layout`, then to the mode (DNK-101).
+   */
+  layout: Layout | null;
   /** The message shown instead of the questions once the form is closed; `null` while it is open. */
   closed: Texts | null;
   /** Sites allowed to show the form in an iframe (`frame-ancestors`); none by default. */
@@ -62,13 +65,12 @@ export interface Portal {
 export interface CatalogueSetting {
   project: string;
   webhook: string | null;
-  layout: Layout;
+  layout: Layout | null;
   closed: Texts | null;
   embed: string[];
 }
 
-export const LAYOUTS = ['questions', 'pages'] as const;
-export type Layout = (typeof LAYOUTS)[number];
+export { LAYOUTS, type Layout };
 
 export interface Config {
   forms: FormSetting[];
@@ -336,13 +338,13 @@ function forms(env: Env): { forms: FormSetting[]; catalogues: CatalogueSetting[]
   parsed.forEach((item: unknown, index) => {
     const at = `${name}[${String(index)}]`;
     const entry = isObject(item) ? item : {};
-    const { key, webhook, layout = 'questions', catalogue } = entry;
+    const { key, webhook, layout = null, catalogue } = entry;
     const closed = closedOf(entry.closed, at);
     const embed = embedOf(entry.embed, at);
     if (webhook !== undefined && (typeof webhook !== 'string' || !/^https?:\/\/[^/]/.test(webhook))) {
       throw new ConfigError(`${at}.webhook: an http(s) URL`);
     }
-    if (!LAYOUTS.includes(layout as Layout)) {
+    if (layout !== null && !LAYOUTS.includes(layout as Layout)) {
       throw new ConfigError(`${at}.layout: "questions" (one question per screen) or "pages"`);
     }
     if (catalogue !== undefined) {
@@ -352,7 +354,13 @@ function forms(env: Env): { forms: FormSetting[]; catalogues: CatalogueSetting[]
       if (key !== undefined || entry.file !== undefined || entry.decision !== undefined) {
         throw new ConfigError(`${at}: a catalogue lists its own forms; give it no key, file or decision`);
       }
-      listed.catalogues.push({ project: catalogue, webhook: webhook ?? null, layout: layout as Layout, closed, embed });
+      listed.catalogues.push({
+        project: catalogue,
+        webhook: webhook ?? null,
+        layout: layout as Layout | null,
+        closed,
+        embed,
+      });
       return;
     }
     if (typeof key !== 'string' || !KEY.test(key)) {
@@ -366,7 +374,7 @@ function forms(env: Env): { forms: FormSetting[]; catalogues: CatalogueSetting[]
       key,
       source: source(entry, at),
       webhook: webhook ?? null,
-      layout: layout as Layout,
+      layout: layout as Layout | null,
       closed,
       embed,
     });
