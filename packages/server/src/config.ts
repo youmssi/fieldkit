@@ -75,6 +75,11 @@ export interface Config {
   catalogues: CatalogueSetting[];
   /** The Donka Runtime; `null` when no form comes from Donka. */
   runtime: { url: string; token: string } | null;
+  /**
+   * Donka Studio's intake route (DNK-93): each request a Runtime answered goes there, with a
+   * decision-log token of the Runtime's environment. `null` when Studio receives none.
+   */
+  studio: { url: string; token: string } | null;
   /** The key webhook deliveries are signed with; `null` when no form has a webhook. */
   webhookSecret: string | null;
   /** The wait before each delivery attempt, in milliseconds: the first is the first attempt. */
@@ -488,11 +493,24 @@ export function loadConfig(env: Env): Config {
     }
     runtime = { url: url.replace(/\/+$/, ''), token: secret(env, 'FIELDKIT_RUNTIME_TOKEN') };
   }
+  let studio: Config['studio'] = null;
+  if (env.FIELDKIT_STUDIO_URL) {
+    if (runtime === null) {
+      throw new ConfigError(
+        'FIELDKIT_STUDIO_URL: Studio receives requests the Runtime answered; no form comes from Donka',
+      );
+    }
+    if (!/^https?:\/\//.test(env.FIELDKIT_STUDIO_URL)) {
+      throw new ConfigError('FIELDKIT_STUDIO_URL: an http(s) URL');
+    }
+    studio = { url: env.FIELDKIT_STUDIO_URL.replace(/\/+$/, ''), token: secret(env, 'FIELDKIT_STUDIO_TOKEN') };
+  }
   const owners = accounts(env);
   return {
     forms: listed,
     catalogues,
     runtime,
+    studio,
     webhookSecret: [...listed, ...catalogues].some((entry) => entry.webhook !== null)
       ? secret(env, 'FIELDKIT_WEBHOOK_SECRET')
       : null,

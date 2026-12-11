@@ -45,6 +45,7 @@ import {
   type Store,
 } from './stored.ts';
 import type { Webhooks } from './webhooks.ts';
+import type { Studio } from './studio.ts';
 import { readXlsForm, WorkbookRefused, writeXlsForm, XLSX_MAX_BYTES } from './xlsx.ts';
 
 export interface Log {
@@ -58,6 +59,8 @@ export interface Dependencies {
   runtime: Runtime | null;
   /** Webhook delivery; `null` when no form has a webhook. */
   webhooks: Webhooks | null;
+  /** Studio's intake route (DNK-93); `null` when Studio receives no request. */
+  studio?: Studio | null;
   log: Log;
   /** Sign-in and workspaces; `null` when no database is configured. */
   accounts?: Accounts | null;
@@ -113,6 +116,7 @@ export function app({
   config,
   runtime,
   webhooks,
+  studio = null,
   log,
   remote,
   accounts = null,
@@ -985,6 +989,21 @@ export function app({
           const result = present(presentation(loaded.contract), evaluation.result);
           outcome = result.outcome;
           reply = { reference, ...result };
+          // The request reaches Studio with the decision; kept and sent again when Studio is down.
+          if (studio !== null && evaluation.releaseId !== null) {
+            await studio.send({
+              releaseId: evaluation.releaseId,
+              decisionKey: source.decision.replace(/\.json$/i, ''),
+              decisionId: evaluation.decisionId,
+              reference,
+              mode: 'self_service',
+              answers: request,
+              result: evaluation.result,
+              consent,
+              agent: null,
+              locale: isObject(body) && body.locale === 'fr' ? 'fr' : 'en',
+            });
+          }
           log.info('submission decided', {
             form: setting.key,
             reference,

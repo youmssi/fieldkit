@@ -22,6 +22,7 @@ import {
   loadConfig,
   referenceCode,
   runtime,
+  studio,
   brandCss,
   contrast,
   FIELDKIT_BRAND,
@@ -77,6 +78,7 @@ const rulesDocument = {
 
 const config: Config = {
   runtime: { url: 'http://runtime.internal', token: 'dnk_rt_secret' },
+  studio: null,
   catalogues: [],
   forms: [
     {
@@ -640,7 +642,155 @@ describe('limits', () => {
   });
 });
 
+describe("Studio's intake route (DNK-93)", () => {
+  function withStudio(answer: (attempt: number) => Response | Promise<Response>, delaysMs = [0]) {
+    const runtimeFake = fakeRuntime(() => decided('approve'));
+    const sent: Call[] = [];
+    const logged: { message: string; fields?: Record<string, unknown> }[] = [];
+    const log = {
+      info: (message: string, fields?: Record<string, unknown>) => logged.push({ message, fields }),
+      warn: (message: string, fields?: Record<string, unknown>) => logged.push({ message, fields }),
+    };
+    const fetcher: Fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      sent.push({
+        url,
+        headers: (init?.headers ?? {}) as Record<string, string>,
+        body: JSON.parse(typeof init?.body === 'string' ? init.body : 'null'),
+      });
+      return answer(sent.length);
+    };
+    const intake = studio(
+      { url: 'http://studio.internal/', token: 'dnk_log_secret', delaysMs, timeoutMs: 1_000 },
+      log,
+      fetcher,
+    );
+    const instance = app({
+      config: {
+        ...config,
+        studio: { url: 'http://studio.internal', token: 'dnk_log_secret' },
+        portal: { headline: null, consent: { en: 'We use your answers.', fr: 'Nous utilisons vos réponses.' } },
+      },
+      runtime: runtime(
+        { url: 'http://runtime.internal', token: 'dnk_rt_secret', contractTtlMs: 60_000, timeoutMs: 1_000 },
+        runtimeFake.fetcher,
+      ),
+      webhooks: null,
+      studio: intake,
+      log,
+      remote: () => '10.0.0.9',
+    });
+    return { instance, sent, logged, intake };
+  }
+
+  const receipt = () =>
+    Response.json({ id: 'q-1', link: 'https://studio.bank.example/en/projects/request/?p=credit&r=q-1' });
+
+  it('sends each decided request to Studio with its token, the release, the decision and the consent', async () => {
+    const { instance, sent, logged } = withStudio(receipt);
+    const response = await submit(instance, { answers: { income: 450000, months: 24 }, consent: true });
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as Record<string, unknown>;
+    assert.equal(body.studio, undefined, 'the applicant is not shown Studio');
+    assert.equal(sent.length, 1);
+    const [first] = sent;
+    assert.ok(first);
+    assert.equal(first.url, 'http://studio.internal/api/v1/intake/requests');
+    assert.equal(first.headers.Authorization, 'Bearer dnk_log_secret');
+    const request = first.body as Record<string, unknown>;
+    assert.deepEqual(
+      { ...request, consent: undefined },
+      {
+        releaseId: 'r1',
+        decisionKey: 'loans/salary',
+        decisionId: 'd-1',
+        reference: body.reference,
+        mode: 'self_service',
+        answers: { income: 450000, months: 24 },
+        result: { outcome: 'approve', reason: 'AML list match' },
+        consent: undefined,
+        agent: null,
+        locale: 'en',
+      },
+    );
+    assert.deepEqual((request.consent as Record<string, unknown>).text, {
+      en: 'We use your answers.',
+      fr: 'Nous utilisons vos réponses.',
+    });
+    assert.ok(logged.some((entry) => entry.message === 'request received by Studio' && entry.fields?.id === 'q-1'));
+  });
+
+  it('keeps a request Studio could not take and sends it again with the same reference', async () => {
+    const { instance, sent, logged, intake } = withStudio(
+      (attempt) => (attempt < 3 ? new Response('down', { status: 503 }) : receipt()),
+      [1, 1, 1],
+    );
+    const response = await submit(instance, { answers: { income: 450000, months: 24 }, consent: true });
+    assert.equal(response.status, 200, 'the applicant gets the decision while Studio is down');
+    await intake.settled();
+    assert.equal(sent.length, 3);
+    assert.equal(new Set(sent.map((call) => (call.body as { reference: string }).reference)).size, 1);
+    assert.ok(logged.some((entry) => entry.message === 'request received by Studio' && entry.fields?.attempt === 3));
+  });
+
+  it('gives up after the last wait, and at once when Studio refuses the request for good', async () => {
+    const down = withStudio(() => Promise.reject(new Error('connection refused')), [1]);
+    await submit(down.instance, { answers: { income: 450000, months: 24 }, consent: true });
+    await down.intake.settled();
+    assert.equal(down.sent.length, 2);
+    assert.ok(down.logged.some((entry) => entry.message === 'request to Studio abandoned'));
+
+    const refused = withStudio(() => Response.json({ code: 'RELEASE_NOT_PUBLISHED' }, { status: 422 }), [1]);
+    await submit(refused.instance, { answers: { income: 450000, months: 24 }, consent: true });
+    await refused.intake.settled();
+    assert.equal(refused.sent.length, 1);
+    assert.ok(
+      refused.logged.some(
+        (entry) => entry.message === 'Studio refused the request' && entry.fields?.code === 'RELEASE_NOT_PUBLISHED',
+      ),
+    );
+
+    const odd = withStudio(() => Response.json({ ok: true }), []);
+    await submit(odd.instance, { answers: { income: 450000, months: 24 }, consent: true });
+    await odd.intake.settled();
+    assert.ok(odd.logged.some((entry) => entry.message === 'Studio answered without a receipt'));
+    assert.ok(odd.logged.some((entry) => entry.message === 'request to Studio abandoned'));
+  });
+});
+
 describe('loadConfig', () => {
+  it('sends requests to Studio only for forms from Donka, with a token (DNK-93)', () => {
+    const donka = {
+      FIELDKIT_RUNTIME_URL: 'http://runtime:8080/',
+      FIELDKIT_RUNTIME_TOKEN: 'dnk_rt_x',
+      FIELDKIT_FORMS: '[{"key":"salary-loan","project":"credit","decision":"salary.json"}]',
+    };
+    assert.equal(loadConfig(donka).studio, null);
+    assert.deepEqual(
+      loadConfig({ ...donka, FIELDKIT_STUDIO_URL: 'https://studio.internal/', FIELDKIT_STUDIO_TOKEN: 'dnk_log_x' })
+        .studio,
+      { url: 'https://studio.internal', token: 'dnk_log_x' },
+    );
+    assert.throws(
+      () => loadConfig({ ...donka, FIELDKIT_STUDIO_URL: 'studio.internal' }),
+      /FIELDKIT_STUDIO_URL: an http/,
+    );
+    assert.throws(
+      () => loadConfig({ ...donka, FIELDKIT_STUDIO_URL: 'https://studio.internal' }),
+      /FIELDKIT_STUDIO_TOKEN/,
+    );
+    assert.throws(
+      () =>
+        loadConfig({
+          FIELDKIT_FORMS: JSON.stringify([
+            { key: 'contact', file: writeContact(mkdtempSync(join(tmpdir(), 'fieldkit-studio-'))) },
+          ]),
+          FIELDKIT_STUDIO_URL: 'https://studio.internal',
+        }),
+      /FIELDKIT_STUDIO_URL: Studio receives/,
+    );
+  });
+
   const env = {
     FIELDKIT_RUNTIME_URL: 'http://runtime:8080/',
     FIELDKIT_RUNTIME_TOKEN: 'dnk_rt_x',

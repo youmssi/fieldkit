@@ -31,6 +31,7 @@ const ORIGIN = 'http://forms.test';
 
 const base: Config = {
   runtime: null,
+  studio: null,
   catalogues: [],
   forms: [],
   webhookSecret: null,
