@@ -123,6 +123,9 @@ const WORDS = {
     colour: 'Colour',
     colourHint: 'Buttons and focus rings use it. Leave it unset to use the organisation’s.',
     noColour: 'Use the organisation’s colour',
+    layout: 'Questions shown',
+    layoutHint: 'By default, the public answers one question per screen and a branch agent fills pages.',
+    layouts: { mode: 'As the mode suits', questions: 'One question per screen', pages: 'Pages of questions' },
     ending: 'Ending',
     endingTitle: 'Title of the last screen',
     endingText: 'Text of the last screen',
@@ -250,6 +253,9 @@ const WORDS = {
     colour: 'Couleur',
     colourHint: 'Les boutons et le contour de sélection l’utilisent. Sans couleur, celle de l’organisation s’applique.',
     noColour: 'Utiliser la couleur de l’organisation',
+    layout: 'Questions affichées',
+    layoutHint: 'Par défaut, le public répond à une question par écran et un agent en agence remplit des pages.',
+    layouts: { mode: 'Selon le mode', questions: 'Une question par écran', pages: 'Pages de questions' },
     ending: 'Fin',
     endingTitle: 'Titre du dernier écran',
     endingText: 'Texte du dernier écran',
@@ -910,6 +916,29 @@ function Settings({
         </div>
         <p id={`${id}-colour-hint`} className="text-sm text-muted-foreground">
           {words.colourHint}
+        </p>
+      </Field>
+      <Field className="max-w-xs">
+        <FieldLabel htmlFor={`${id}-layout`}>{words.layout}</FieldLabel>
+        <Select
+          value={draft.layout ?? 'mode'}
+          onValueChange={(value) => {
+            onChange({ ...draft, layout: value === 'questions' || value === 'pages' ? value : null });
+          }}
+        >
+          <SelectTrigger id={`${id}-layout`} aria-describedby={`${id}-layout-hint`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {(['mode', 'questions', 'pages'] as const).map((each) => (
+              <SelectItem key={each} value={each}>
+                {words.layouts[each]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <p id={`${id}-layout-hint`} className="text-sm text-muted-foreground">
+          {words.layoutHint}
         </p>
       </Field>
       <Bilingual

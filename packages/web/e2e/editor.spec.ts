@@ -26,6 +26,9 @@ test('a form owner builds a form, sees it on a phone, publishes it, and someone 
   await title.getByLabel('Anglais').fill('Join the club');
   await title.getByLabel('Français').fill('Rejoindre le club');
   await page.getByLabel('Adresse', { exact: true }).fill(key);
+  // The owner chooses pages of questions for everyone (DNK-101).
+  await page.getByRole('combobox', { name: 'Questions affichées' }).click();
+  await page.getByRole('option', { name: 'Pages de questions' }).click();
 
   // A multiple choice, then a long text moved above it.
   await page.getByRole('combobox', { name: 'Type' }).click();
@@ -68,6 +71,7 @@ test('a form owner builds a form, sees it on a phone, publishes it, and someone 
   await expect(page.getByText('Toutes les modifications sont enregistrées.')).toBeVisible();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Rejoindre le club' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Questions affichées' })).toHaveText('Pages de questions');
   await page.getByRole('button', { name: 'Publier' }).click();
   await expect(page.getByText('Publié. Il peut recevoir des réponses dès maintenant.')).toBeVisible();
   await expect(page.getByLabel('Lien')).toHaveValue(`http://127.0.0.1:8070/f/${key}`);
@@ -78,8 +82,9 @@ test('a form owner builds a form, sees it on a phone, publishes it, and someone 
   await expect(page.getByRole('heading', { name: 'Rejoindre le club' })).toBeVisible();
   await page.getByRole('checkbox', { name: 'J’accepte' }).check();
   await page.getByRole('button', { name: 'Commencer' }).click();
+  // Both questions on one page, as the owner chose.
+  await expect(page.getByText('Étape 1 sur 1', { exact: true })).toBeVisible();
   await page.getByRole('textbox', { name: 'Présentez-vous' }).fill('Je lis beaucoup.\nSurtout le soir.');
-  await page.getByRole('button', { name: 'Suivant' }).click();
   await page.getByRole('checkbox', { name: 'Romans' }).check();
   await page.getByRole('checkbox', { name: 'Poésie' }).check();
   await page.getByRole('button', { name: 'Vérifier mes réponses' }).click();

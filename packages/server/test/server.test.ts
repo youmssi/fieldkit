@@ -857,7 +857,7 @@ describe('loadConfig', () => {
     assert.equal(loaded.webhookSecret, 'whsec');
     assert.deepEqual(loaded.webhookDelaysMs, [0, 5_000, 30_000, 120_000, 600_000]);
     assert.deepEqual(loaded.forms[0]?.source, { kind: 'file', path: file, contract: contactContract });
-    assert.equal(loaded.forms[0].layout, 'questions');
+    assert.equal(loaded.forms[0].layout, null);
     writeFileSync(file, '{"type":"array"}');
     assert.throws(() => loadConfig({ FIELDKIT_FORMS: forms, FIELDKIT_WEBHOOK_SECRET: 'whsec' }), /\.file:/);
   });
@@ -1136,3 +1136,41 @@ function contactFile(): string {
   writeFileSync(file, JSON.stringify(contactContract));
   return file;
 }
+
+describe('how a form is shown (DNK-101)', () => {
+  async function layoutFor(layout: Config['forms'][number]['layout'], hint?: string) {
+    const contract =
+      hint === undefined
+        ? contactContract
+        : { ...contactContract, 'x-donka': { form: { ...contactContract['x-donka'].form, layout: hint } } };
+    const instance = app({
+      config: {
+        ...config,
+        runtime: null,
+        forms: [
+          {
+            key: 'contact',
+            source: { kind: 'file', path: 'contact.json', contract },
+            webhook: null,
+            layout,
+            closed: null,
+            embed: [],
+          },
+        ],
+      },
+      runtime: null,
+      webhooks: null,
+      log: { info: () => undefined, warn: () => undefined },
+      remote: () => '10.0.0.8',
+    });
+    const served = await instance.request('/api/forms/contact/contract');
+    return ((await served.json()) as { layout: string }).layout;
+  }
+
+  it('asks the public one question per screen unless the contract or the form’s setting says otherwise', async () => {
+    assert.equal(await layoutFor(null), 'questions');
+    assert.equal(await layoutFor(null, 'pages'), 'pages');
+    assert.equal(await layoutFor(null, 'carousel'), 'questions');
+    assert.equal(await layoutFor('questions', 'pages'), 'questions');
+  });
+});

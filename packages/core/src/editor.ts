@@ -4,7 +4,16 @@
  * every form is (youmssi/donka, docs/artifact-format.md#input-contracts), so the same form
  * renders it and the same checks apply; `draftOf` reads such a contract back.
  */
-import { readContract, titleOf, endingOf, colourOf, type FormField, type Texts } from './contract.ts';
+import {
+  readContract,
+  titleOf,
+  endingOf,
+  colourOf,
+  layoutOf,
+  type FormField,
+  type Layout,
+  type Texts,
+} from './contract.ts';
 
 export const QUESTION_KINDS = ['short', 'long', 'number', 'email', 'date', 'yesno', 'single', 'multiple'] as const;
 export type QuestionKind = (typeof QUESTION_KINDS)[number];
@@ -44,6 +53,8 @@ export interface Draft {
   ending: { title: Texts; text: Texts };
   /** The form's own colour (`#rrggbb`), or `null` for the organisation's. */
   colour: string | null;
+  /** How the form is shown, or `null` (or left out) to follow the mode (DNK-101). */
+  layout?: Layout | null;
 }
 
 export const KEY = /^[a-z][a-z0-9_]{0,62}$/;
@@ -60,6 +71,7 @@ export function newDraft(title: Texts): Draft {
       text: { en: 'Your answers were sent.', fr: 'Vos réponses ont été envoyées.' },
     },
     colour: null,
+    layout: null,
   };
 }
 
@@ -195,6 +207,7 @@ export function contractOf(draft: Draft): Json {
         })),
         ending: draft.ending,
         ...(draft.colour === null ? {} : { theme: { primary: draft.colour } }),
+        ...(draft.layout ? { layout: draft.layout } : {}),
       },
     },
   };
@@ -252,6 +265,7 @@ export function draftOf(contract: unknown): Draft | null {
       pages: empty,
       ending: endingOf(contract) ?? fallback.ending,
       colour: colourOf(contract),
+      layout: layoutOf(contract),
     };
   }
   let form;
@@ -291,5 +305,6 @@ export function draftOf(contract: unknown): Draft | null {
     pages,
     ending: endingOf(contract) ?? fallback.ending,
     colour: colourOf(contract),
+    layout: layoutOf(contract),
   };
 }

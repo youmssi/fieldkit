@@ -72,18 +72,15 @@ test('a branch agent turns on the second step, signs in with it and fills a form
   await expect(page.getByText(/Mode assisté.*Mariama Bah/)).toBeVisible();
   await page.getByRole('checkbox', { name: 'J’accepte' }).check();
   await page.getByRole('button', { name: 'Commencer' }).click();
-  await expect(page.getByRole('progressbar')).toHaveText('Question 1 sur 6');
+  // An agent fills pages of questions unless the form says otherwise (DNK-101).
+  await expect(page.getByText('Étape 1 sur 2')).toBeVisible();
   await page.getByLabel(/^Téléphone du client/).fill('+224 620 00 00 00');
-  await page.getByRole('button', { name: 'Suivant' }).click();
   await page.getByRole('radio', { name: /Secteur public/ }).check();
+  await page.getByLabel(/^Salaire net mensuel/).fill('4500000');
+  await page.getByRole('radio', { name: /^Oui/ }).check();
   await page.getByRole('button', { name: 'Suivant' }).click();
-  await page.getByRole('textbox').fill('4500000');
-  await page.keyboard.press('Enter');
-  await page.getByRole('radio', { name: /Oui/ }).check();
-  await page.getByRole('button', { name: 'Suivant' }).click();
-  await page.getByRole('textbox').fill('20000000');
-  await page.keyboard.press('Enter');
-  await page.getByRole('textbox').fill('24');
+  await page.getByLabel(/^Montant/).fill('20000000');
+  await page.getByLabel(/^Durée/).fill('24');
   await page.getByRole('button', { name: 'Vérifier mes réponses' }).click();
   await expect(page.getByText('+224 620 00 00 00')).toBeVisible();
   expect(

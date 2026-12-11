@@ -935,7 +935,7 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
             key: 'salary',
             source: { kind: 'donka', project: 'credit', decision: 'salary.json' },
             webhook: null,
-            layout: 'questions',
+            layout: null,
             closed: null,
             embed: [],
           },
@@ -995,6 +995,8 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
     // The agent's form asks what identifies the client; the answer links to the request in Studio.
     const served = await awa.call('/api/forms/salary/contract?mode=assisted');
     assert.equal(served.json.selfService, false);
+    // Left to the mode, an agent fills pages of questions (DNK-101).
+    assert.equal(served.json.layout, 'pages');
     const sent = await awa.call('/api/forms/salary/submissions', {
       mode: 'assisted',
       locale: 'fr',
