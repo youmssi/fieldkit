@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 
+import { createHmac } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -18,9 +19,12 @@ import {
   app,
   FIELDKIT_BRAND,
   loadConfig,
+  runtime,
   store,
+  studio,
   type Accounts,
   type Config,
+  type Fetch,
   type Mail,
   type Store,
 } from '../src/index.ts';
@@ -32,6 +36,7 @@ const ORIGIN = 'http://forms.test';
 const base: Config = {
   runtime: null,
   studio: null,
+  modes: { selfService: true, assisted: null },
   catalogues: [],
   forms: [],
   webhookSecret: null,
@@ -143,6 +148,22 @@ describe('without a database (DNK-96)', () => {
       oidc: null,
     });
     assert.throws(() => loadConfig({ ...full, FIELDKIT_OIDC_ISSUER: 'https://id.example.org' }), /CLIENT_ID/);
+    // Who fills a form (DNK-93): the applicant by default; agents need the database and a workspace.
+    assert.deepEqual(loadConfig(full).modes, { selfService: true, assisted: null });
+    assert.throws(() => loadConfig({ ...full, FIELDKIT_MODES: 'kiosk' }), /FIELDKIT_MODES: self_service, assisted/);
+    assert.throws(() => loadConfig({ ...full, FIELDKIT_MODES: 'assisted' }), /FIELDKIT_AGENTS_WORKSPACE/);
+    assert.deepEqual(loadConfig({ ...full, FIELDKIT_MODES: 'assisted', FIELDKIT_AGENTS_WORKSPACE: 'agents' }).modes, {
+      selfService: false,
+      assisted: { workspace: 'agents' },
+    });
+    assert.deepEqual(
+      loadConfig({ ...full, FIELDKIT_MODES: 'self_service, assisted', FIELDKIT_AGENTS_WORKSPACE: 'agents' }).modes,
+      { selfService: true, assisted: { workspace: 'agents' } },
+    );
+    assert.throws(
+      () => loadConfig({ ...env, FIELDKIT_DATABASE_URL: undefined, FIELDKIT_MODES: 'assisted' }),
+      /assisted needs FIELDKIT_DATABASE_URL/,
+    );
     assert.equal(
       loadConfig({
         ...full,
@@ -212,6 +233,22 @@ async function identityProvider() {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   state.issuer = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return { state, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+/** The code an authenticator app shows now for an `otpauth://` link (RFC 6238, SHA-1, 6 digits). */
+function totp(uri: string, at = Date.now()): string {
+  const encoded = new URL(uri).searchParams.get('secret') ?? '';
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '';
+  for (const letter of encoded.replace(/=+$/, '').toUpperCase()) {
+    bits += alphabet.indexOf(letter).toString(2).padStart(5, '0');
+  }
+  const key = Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(at / 30_000)));
+  const digest = createHmac('sha1', key).update(counter).digest();
+  const offset = (digest.at(-1) ?? 0) & 0xf;
+  return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, '0');
 }
 
 describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, () => {
@@ -844,6 +881,147 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
       audit.rows.map((row) => row.action),
       ['workspace.domain.add', 'workspace.domain.verify', 'workspace.domain.remove'],
     );
+  });
+
+  it('lets a member of the agents’ workspace, signed in with the second step, fill a form with a client (DNK-93)', async () => {
+    const assessed = {
+      type: 'object',
+      'x-donka': {
+        form: {
+          title: { en: 'Salary loan', fr: 'Prêt' },
+          result: { field: 'outcome', values: { approve: { outcome: 'favourable' } } },
+        },
+      },
+      required: ['income'],
+      properties: {
+        income: { type: 'number', title: 'Income' },
+        nationalId: { type: 'string', title: 'National ID', 'x-donka': { identifier: true } },
+      },
+    };
+    const rules = {
+      paths: {
+        '/evaluate/salary.json': {
+          post: {
+            'x-gorules': { hasInputSchema: true },
+            requestBody: { content: { 'application/json': { schema: { properties: { context: assessed } } } } },
+          },
+        },
+      },
+    };
+    const toStudio: Record<string, unknown>[] = [];
+    const fetcher: Fetch = (input, init) => Promise.resolve(answer(input, init));
+    const answer = (input: Parameters<Fetch>[0], init: Parameters<Fetch>[1]) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      if (url.endsWith('/api/rules/credit')) {
+        return Response.json(rules);
+      }
+      if (url.includes('/evaluate/')) {
+        return Response.json(
+          { details: { releaseId: 'rel-1' }, result: { outcome: 'approve' } },
+          { headers: { 'x-decision-id': 'd-9' } },
+        );
+      }
+      toStudio.push(JSON.parse(typeof init?.body === 'string' ? init.body : 'null') as Record<string, unknown>);
+      return Response.json({ id: 'q-9', link: 'https://studio.bank.example/en/projects/request/?p=credit&r=q-9' });
+    };
+    const branch = app({
+      config: {
+        ...base,
+        accounts: accountSettings,
+        runtime: { url: 'http://runtime.internal', token: 'dnk_rt_x' },
+        studio: { url: 'http://studio.internal', token: 'dnk_log_x' },
+        forms: [
+          {
+            key: 'salary',
+            source: { kind: 'donka', project: 'credit', decision: 'salary.json' },
+            webhook: null,
+            layout: 'questions',
+            closed: null,
+            embed: [],
+          },
+        ],
+        modes: { selfService: false, assisted: { workspace: 'agents-1' } },
+      },
+      stored: forms,
+      runtime: runtime(
+        { url: 'http://runtime.internal', token: 'dnk_rt_x', contractTtlMs: 0, timeoutMs: 1_000 },
+        fetcher,
+      ),
+      webhooks: null,
+      studio: studio(
+        { url: 'http://studio.internal', token: 'dnk_log_x', delaysMs: [], timeoutMs: 1_000 },
+        silent,
+        fetcher,
+      ),
+      log: silent,
+      remote: (context) => (context.env as { address?: string } | undefined)?.address,
+      accounts: signIn,
+    });
+
+    // Self-service is off on the internal network: an anonymous visitor gets no form.
+    const visitor = new Browser(branch, '203.0.113.120');
+    assert.deepEqual((await visitor.call('/api/modes')).json, { selfService: false, assisted: true, agent: null });
+    assert.equal((await visitor.call('/api/forms/salary/contract')).status, 403);
+    const anonymous = await visitor.call('/api/forms/salary/submissions', { answers: { income: 1 } });
+    assert.deepEqual(anonymous, { status: 403, json: { error: 'self_service_off' } });
+
+    const awa = new Browser(branch, '203.0.113.121');
+    await awa.call('/api/auth/sign-up/email', {
+      name: 'Awa Branch',
+      email: 'awa@bank.example',
+      password: 'a long enough password',
+    });
+    assert.equal((await awa.call('/api/auth/organization/create', { name: 'Agents', slug: 'agents-1' })).status, 200);
+    // A member without the second step is not an agent yet.
+    assert.equal((await awa.call('/api/modes')).json.agent, null);
+    const refused = await awa.call('/api/forms/salary/submissions', { mode: 'assisted', answers: { income: 1 } });
+    assert.deepEqual(refused, { status: 401, json: { error: 'agent_required' } });
+
+    // She turns the second step on with her authenticator app, then signs in again with it.
+    const enabled = await awa.call('/api/auth/two-factor/enable', { password: 'a long enough password' });
+    assert.equal(enabled.status, 200, JSON.stringify(enabled.json));
+    const uri = String(enabled.json.totpURI);
+    assert.equal((await awa.call('/api/auth/two-factor/verify-totp', { code: totp(uri) })).status, 200);
+    await awa.call('/api/auth/sign-out', {});
+    const first = await awa.call('/api/auth/sign-in/email', {
+      email: 'awa@bank.example',
+      password: 'a long enough password',
+    });
+    assert.equal(first.json.twoFactorRedirect, true);
+    assert.equal((await awa.call('/api/modes')).json.agent, null, 'no session before the second step');
+    assert.equal((await awa.call('/api/auth/two-factor/verify-totp', { code: totp(uri) })).status, 200);
+    assert.deepEqual((await awa.call('/api/modes')).json.agent, { name: 'Awa Branch', email: 'awa@bank.example' });
+
+    // The agent's form asks what identifies the client; the answer links to the request in Studio.
+    const served = await awa.call('/api/forms/salary/contract?mode=assisted');
+    assert.equal(served.json.selfService, false);
+    const sent = await awa.call('/api/forms/salary/submissions', {
+      mode: 'assisted',
+      locale: 'fr',
+      answers: { income: 450000, nationalId: 'CM-1984-0042' },
+    });
+    assert.equal(sent.status, 200, JSON.stringify(sent.json));
+    assert.deepEqual(sent.json.studio, { link: 'https://studio.bank.example/en/projects/request/?p=credit&r=q-9' });
+    assert.equal(toStudio.length, 1);
+    const [request] = toStudio;
+    assert.ok(request);
+    assert.equal(request.mode, 'assisted');
+    assert.equal(request.locale, 'fr');
+    assert.deepEqual(request.agent, { name: 'Awa Branch', email: 'awa@bank.example' });
+    assert.deepEqual(request.answers, { income: 450000, nationalId: 'CM-1984-0042' });
+
+    // Someone with the second step but outside the agents' workspace is not an agent.
+    const kofi = new Browser(branch, '203.0.113.122');
+    await kofi.call('/api/auth/sign-up/email', {
+      name: 'Kofi',
+      email: 'kofi.agent@bank.example',
+      password: 'a long enough password',
+    });
+    const kofiUri = String(
+      (await kofi.call('/api/auth/two-factor/enable', { password: 'a long enough password' })).json.totpURI,
+    );
+    assert.equal((await kofi.call('/api/auth/two-factor/verify-totp', { code: totp(kofiUri) })).status, 200);
+    assert.equal((await kofi.call('/api/modes')).json.agent, null);
   });
 
   it('imports an XLSForm as a draft, listing what it leaves, and exports forms as XLSForm (DNK-72)', async () => {

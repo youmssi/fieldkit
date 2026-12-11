@@ -113,6 +113,12 @@ export interface Config {
   customDomains: { target: string } | null;
   /** Sign-in and workspaces (DNK-96); `null` without a database, when only forms are served. */
   accounts: AccountsConfig | null;
+  /**
+   * Who fills a form (DNK-93): the applicant alone (`selfService`), and branch agents with a
+   * client (`assisted`): members of one workspace, signed in with a second step. On a bank's
+   * internal network only, self-service is off.
+   */
+  modes: { selfService: boolean; assisted: { workspace: string } | null };
 }
 
 export interface AccountsConfig {
@@ -533,5 +539,29 @@ export function loadConfig(env: Env): Config {
     publicHosts: publicHosts(env),
     customDomains: customDomains(env, owners),
     accounts: owners,
+    modes: modes(env, owners),
   };
+}
+
+function modes(env: Env, accounts: AccountsConfig | null): Config['modes'] {
+  const listed = (env.FIELDKIT_MODES ?? 'self_service')
+    .split(',')
+    .map((mode) => mode.trim())
+    .filter(Boolean);
+  if (listed.length === 0 || listed.some((mode) => mode !== 'self_service' && mode !== 'assisted')) {
+    throw new ConfigError('FIELDKIT_MODES: self_service, assisted, or both separated by a comma');
+  }
+  if (!listed.includes('assisted')) {
+    return { selfService: true, assisted: null };
+  }
+  if (accounts === null) {
+    throw new ConfigError('FIELDKIT_MODES: assisted needs FIELDKIT_DATABASE_URL, where agents sign in');
+  }
+  const workspace = env.FIELDKIT_AGENTS_WORKSPACE?.trim();
+  if (!workspace) {
+    throw new ConfigError(
+      'FIELDKIT_AGENTS_WORKSPACE: required with the assisted mode, the workspace whose members are agents',
+    );
+  }
+  return { selfService: listed.includes('self_service'), assisted: { workspace } };
 }

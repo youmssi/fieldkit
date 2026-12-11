@@ -24,7 +24,7 @@ import dns from 'node:dns/promises';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 
-import type { Accounts } from './accounts.ts';
+import type { Accounts, Agent } from './accounts.ts';
 import { BrandError, brandCss, PREVIEW, readBrand, readLogo, type Brand } from './brand.ts';
 import type { Config, FormSetting } from './config.ts';
 import { clientAddress, limiter, referenceCode } from './limits.ts';
@@ -839,9 +839,9 @@ export function app({
     return context.body(new Uint8Array(logo.body), 200, { 'Content-Type': logo.type });
   });
 
-  // A Donka release's self-service form leaves out identifying fields (ADR-009); a form from a
-  // file asks everything its contract describes.
-  async function contractFor(setting: FormSetting) {
+  // A Donka release's self-service form leaves out identifying fields (ADR-009); an agent with the
+  // client (the assisted mode) and a form from a file ask everything the contract describes.
+  async function contractFor(setting: FormSetting, assisted = false) {
     const { source } = setting;
     if (source.kind === 'file') {
       return { contract: source.contract, form: readContract(source.contract) };
@@ -850,8 +850,40 @@ export function app({
       throw new RuntimeUnavailable('no Runtime is configured');
     }
     const contract = await runtime.contract(source);
-    return { contract, form: selfService(readContract(contract)) };
+    const form = readContract(contract);
+    return { contract, form: assisted ? form : selfService(form) };
   }
+
+  /** The agent a request comes from, when the assisted mode is on (DNK-93). */
+  async function agentOf(context: Context): Promise<Agent | null> {
+    const { assisted } = config.modes;
+    if (assisted === null || accounts === null) {
+      return null;
+    }
+    return accounts.agent(context.req.raw.headers, assisted.workspace);
+  }
+
+  /**
+   * Who fills the form, from the request's `mode`: the applicant, when self-service is on, or the
+   * agent signed in with the second step. A response refuses anyone else.
+   */
+  async function fillerOf(context: Context, mode: unknown): Promise<{ agent: Agent | null } | Response> {
+    if (mode === 'assisted') {
+      const agent = await agentOf(context);
+      return agent === null ? context.json({ error: 'agent_required' }, 401) : { agent };
+    }
+    return config.modes.selfService ? { agent: null } : context.json({ error: 'self_service_off' }, 403);
+  }
+
+  // Which modes the page offers, and the agent signed in, if any.
+  server.get('/api/modes', async (context) => {
+    context.header('Cache-Control', 'no-store');
+    return context.json({
+      selfService: config.modes.selfService,
+      assisted: config.modes.assisted !== null,
+      agent: await agentOf(context),
+    });
+  });
 
   server.get('/api/forms', async (context) => {
     const listed = [];
@@ -874,13 +906,18 @@ export function app({
     if (!setting) {
       return context.json({ error: 'not_found' }, 404);
     }
+    const filler = await fillerOf(context, context.req.query('mode'));
+    if (filler instanceof Response) {
+      return filler;
+    }
     try {
       const { contract } = await contractFor(setting);
-      // A Donka release decides, and its page leaves out identifying fields as the server does.
+      // A Donka release decides, and its self-service page leaves out identifying fields as the
+      // server does; an agent asks them.
       const donka = setting.source.kind === 'donka';
       return context.json({
         contract,
-        selfService: donka,
+        selfService: donka && filler.agent === null,
         decides: donka,
         layout: setting.layout,
         closed: setting.closed,
@@ -951,6 +988,11 @@ export function app({
       if (answers === null) {
         return context.json({ error: 'invalid' }, 400);
       }
+      const filler = await fillerOf(context, isObject(body) ? body.mode : undefined);
+      if (filler instanceof Response) {
+        return filler;
+      }
+      const { agent } = filler;
       // The portal's consent is given with the answers, and kept with them (DNK-93).
       const words = config.portal.consent;
       if (words !== null && !(isObject(body) && body.consent === true)) {
@@ -960,7 +1002,7 @@ export function app({
 
       let loaded;
       try {
-        loaded = await contractFor(setting);
+        loaded = await contractFor(setting, agent !== null);
       } catch (error) {
         log.warn('contract unavailable', { form: setting.key, error: String(error) });
         return context.json({ error: 'unavailable' }, 503);
@@ -991,18 +1033,22 @@ export function app({
           reply = { reference, ...result };
           // The request reaches Studio with the decision; kept and sent again when Studio is down.
           if (studio !== null && evaluation.releaseId !== null) {
-            await studio.send({
+            const receipt = await studio.send({
               releaseId: evaluation.releaseId,
               decisionKey: source.decision.replace(/\.json$/i, ''),
               decisionId: evaluation.decisionId,
               reference,
-              mode: 'self_service',
+              mode: agent === null ? 'self_service' : 'assisted',
               answers: request,
               result: evaluation.result,
               consent,
-              agent: null,
+              agent,
               locale: isObject(body) && body.locale === 'fr' ? 'fr' : 'en',
             });
+            // The agent opens the request in Studio; an applicant is never shown Studio.
+            if (agent !== null) {
+              reply.studio = receipt === null ? { link: null } : { link: receipt.link };
+            }
           }
           log.info('submission decided', {
             form: setting.key,
@@ -1010,6 +1056,7 @@ export function app({
             outcome,
             decisionId: evaluation.decisionId,
             consentAt: consent?.at ?? null,
+            agent: agent?.email ?? null,
           });
         } catch (error) {
           if (error instanceof RuntimeRefused) {

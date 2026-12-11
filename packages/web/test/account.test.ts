@@ -31,12 +31,22 @@ describe('the account area’s addresses (DNK-96)', () => {
     });
   });
 
+  it('brings an agent who signs in back to the portal or the form they opened (DNK-93)', () => {
+    for (const next of ['/', '/f/pret-salarie']) {
+      expect(accountRouteOf('/account/sign-in', `?next=${encodeURIComponent(next)}`)).toEqual({
+        kind: 'sign-in',
+        next,
+      });
+    }
+  });
+
   it('never sends someone who signs in to another site', () => {
     for (const next of [
       'https://evil.example/account',
       '//evil.example',
       '/account/../f',
-      '/f/contact',
+      '/f/../account',
+      '/f//evil.example',
       'javascript:x',
     ]) {
       expect(accountRouteOf('/account/sign-in', `?next=${encodeURIComponent(next)}`)).toEqual({
