@@ -298,6 +298,9 @@ in the editor keeps its responses in Fieldkit's own store.
 
 ## The image
 
+For a bank, [docs/deployment.md](docs/deployment.md) shows the two network layouts: a public
+portal, and the internal network only, where agents alone fill forms.
+
 `ghcr.io/youmssi/fieldkit` holds `fieldkit-server` and the page it serves; it listens on port
 8070 and runs as a user without privileges. `edge` follows `develop`; a release publishes
 `X.Y.Z`, `X.Y` and `latest`. Each image has an SBOM and a provenance attestation, has no fixable
