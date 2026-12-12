@@ -127,3 +127,39 @@ test('a form owner who forgot their password resets it by email and signs in aga
   await page.goto(link);
   await expect(page.getByText('Ce lien a expiré ou a déjà servi. Demandez-en un nouveau.')).toBeVisible();
 });
+
+test('a workspace owner adds the organisation’s domain and is told how to prove it', async ({ page }, info) => {
+  const domain = `formulaires-${info.project.name}.coop.example`;
+  await page.goto('/account/sign-up');
+  await page.getByLabel('Votre nom').fill('Ibrahima Sow');
+  await page.getByLabel('E-mail').fill(`ibrahima.${info.project.name}@coop.example`);
+  await page.getByLabel('Mot de passe').fill('un mot de passe assez long');
+  await page.getByRole('button', { name: 'Créer un compte' }).click();
+  await page.getByLabel('Nom de l’espace de travail').fill('Coopérative du fleuve');
+  await page.getByRole('button', { name: 'Créer l’espace de travail' }).click();
+
+  const domains = page.getByRole('region', { name: 'Domaines' });
+  await domains.getByLabel('Domaine').fill('pas un domaine');
+  await domains.getByRole('button', { name: 'Ajouter le domaine' }).click();
+  await expect(domains.getByText('Indiquez un nom de domaine, par exemple formulaires.exemple.org.')).toBeVisible();
+
+  await domains.getByLabel('Domaine').fill(domain.toUpperCase());
+  await domains.getByRole('button', { name: 'Ajouter le domaine' }).click();
+  const entry = domains.getByRole('group', { name: domain });
+  await expect(entry.getByText('À prouver')).toBeVisible();
+  await expect(
+    entry.getByText(`Ajoutez un enregistrement TXT nommé _fieldkit.${domain} avec la valeur :`),
+  ).toBeVisible();
+  await expect(entry.getByText(/^fieldkit-verify=[0-9a-f]{32}$/)).toBeVisible();
+  await expect(
+    entry.getByText(`Faites pointer ${domain} vers portals.fieldkit.test (enregistrement CNAME).`),
+  ).toBeVisible();
+
+  // The record does not exist: the domain stays to prove.
+  await entry.getByRole('button', { name: 'Vérifier l’enregistrement' }).click();
+  await expect(domains.getByText(/L’enregistrement TXT n’est pas encore visible/)).toBeVisible();
+  await expect(entry.getByText('À prouver')).toBeVisible();
+
+  await entry.getByRole('button', { name: `Retirer ${domain}` }).click();
+  await expect(entry).toHaveCount(0);
+});

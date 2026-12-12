@@ -8,7 +8,9 @@
  * replaces the main colour, the font and the radius, and sets light, dark or the device's choice
  * through the `dark` class on <html>.
  */
-:root {
+/* `.light` brings the light theme back inside a dark page: the owner's brand preview (DNK-100). */
+:root,
+.light {
   --radius: 0.875rem;
   --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --background: oklch(1 0 0);
@@ -56,7 +58,7 @@
   --ring: oklch(0.596 0.145 163.225);
 }
 
-@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant dark (&:where(.dark, .dark *):not(:where(.light, .light *)));
 
 @theme inline {
   --font-sans: var(--font-sans);

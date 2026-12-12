@@ -8,6 +8,7 @@ import {
   draftOf,
   endingOf,
   keyFor,
+  layoutOf,
   newDraft,
   newQuestion,
   problemsOf,
@@ -125,6 +126,15 @@ describe('the editor’s draft and its contract (DNK-97)', () => {
       ['title', 'no-questions'],
     );
   });
+  it('keeps the owner’s layout in the contract, and leaves it to the mode when unset (DNK-101)', () => {
+    const draft = { ...sample(), layout: 'pages' as const };
+    const contract = contractOf(draft);
+    assert.equal(layoutOf(contract), 'pages');
+    assert.deepEqual(draftOf(contract), { ...draft, colour: '#0a7f3f' });
+    assert.equal(layoutOf(contractOf(sample())), null);
+    assert.equal(layoutOf({ 'x-donka': { form: { layout: 'carousel' } } }), null);
+  });
+
   it('opens a draft that has no question yet, with its pages', () => {
     const draft = newDraft({ en: 'New', fr: 'Nouveau' });
     draft.pages.push({ title: { en: 'Second', fr: 'Deuxième' }, questions: [] });

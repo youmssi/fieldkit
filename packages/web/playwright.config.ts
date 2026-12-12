@@ -23,7 +23,14 @@ const server = {
   }),
   // The portal answers only on its own domain (DNK-99).
   FIELDKIT_PUBLIC_HOSTS: '127.0.0.1:8070',
+  // Hosted: owners add their own domains (DNK-99).
+  FIELDKIT_CUSTOM_DOMAINS_TARGET: 'portals.fieldkit.test',
   FIELDKIT_WEBHOOK_SECRET: 'whsec_demo',
+  // Applicants alone, or with a branch agent of the `agences` workspace; requests go to Studio (DNK-93).
+  FIELDKIT_MODES: 'self_service,assisted',
+  FIELDKIT_AGENTS_WORKSPACE: 'agences',
+  FIELDKIT_STUDIO_URL: 'http://127.0.0.1:8099',
+  FIELDKIT_STUDIO_TOKEN: 'dnk_dl_demo',
   FIELDKIT_BRAND: JSON.stringify({ name: 'Banque Démo', primary: '#00529b', font: 'inter', radius: 1 }),
   FIELDKIT_BRAND_LOGO_FILE: 'e2e/logo.svg',
   FIELDKIT_LISTEN: '127.0.0.1:8070',

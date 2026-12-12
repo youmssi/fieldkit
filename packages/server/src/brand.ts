@@ -117,8 +117,40 @@ export function readBrand(raw: unknown): Brand {
   return { name, primary, primaryDark, font: font as Font, radius, appearance };
 }
 
+/** The largest logo an organisation may set. */
+export const LOGO_MAX_BYTES = 512 * 1024;
+
+/** The image types a logo may have. */
+export const LOGO_TYPES = ['image/svg+xml', 'image/png', 'image/webp', 'image/jpeg'] as const;
+
+/** Reads a logo sent as a `data:` URL (base64), refusing another type or a file over 512 KB. */
+export function readLogo(value: unknown): { body: Uint8Array; type: string } {
+  const match = typeof value === 'string' ? /^data:([a-z+/]+);base64,([A-Za-z0-9+/=]+)$/.exec(value) : null;
+  const type = match?.[1] ?? '';
+  if (match === null || !(LOGO_TYPES as readonly string[]).includes(type)) {
+    throw new BrandError('logo: an SVG, PNG, WebP or JPEG image');
+  }
+  const body = new Uint8Array(Buffer.from(match[2] ?? '', 'base64'));
+  if (body.byteLength === 0 || body.byteLength > LOGO_MAX_BYTES) {
+    throw new BrandError('logo: at most 512 KB');
+  }
+  return { body, type };
+}
+
+/** Where the theme variables go: the whole page, or a preview inside it. */
+export interface BrandScope {
+  light: string;
+  dark: string;
+}
+
+// `html:root` and `html.dark` outrank the page's own `:root` and `.dark`, whatever the order.
+const PAGE: BrandScope = { light: 'html:root', dark: 'html.dark' };
+
+/** A preview of a brand on the owner's page: `[data-brand-preview]`, with `dark` for the dark one. */
+export const PREVIEW: BrandScope = { light: 'html [data-brand-preview]', dark: 'html .dark[data-brand-preview]' };
+
 /** The theme variables a brand replaces; empty for Fieldkit's own brand. */
-export function brandCss(brand: Brand): string {
+export function brandCss(brand: Brand, scope: BrandScope = PAGE): string {
   const root: string[] = [];
   const dark: string[] = [];
   if (brand.primary !== null) {
@@ -134,13 +166,12 @@ export function brandCss(brand: Brand): string {
   if (brand.radius !== null) {
     root.push(`--radius: ${String(brand.radius)}rem`);
   }
-  // `html:root` and `html.dark` outrank the page's own `:root` and `.dark`, whatever the order.
   const rules = [];
   if (root.length > 0) {
-    rules.push(`html:root {\n  ${root.join(';\n  ')};\n}`);
+    rules.push(`${scope.light} {\n  ${root.join(';\n  ')};\n}`);
   }
   if (dark.length > 0) {
-    rules.push(`html.dark {\n  ${dark.join(';\n  ')};\n}`);
+    rules.push(`${scope.dark} {\n  ${dark.join(';\n  ')};\n}`);
   }
   return rules.length > 0 ? `${rules.join('\n')}\n` : '';
 }

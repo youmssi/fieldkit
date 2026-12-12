@@ -7,7 +7,7 @@
  * A draft is kept as the contract itself (draft-07 with `x-donka` hints), the one format every
  * form has: the editor reads it with `draftOf` and writes it with `contractOf`.
  */
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { draftOf, problemsOf } from '@donka/fieldkit-core';
 import type pg from 'pg';
@@ -42,7 +42,40 @@ create table if not exists fieldkit_responses (
   answers jsonb not null
 );
 create index if not exists fieldkit_responses_form on fieldkit_responses (form, received_at desc);
+create table if not exists fieldkit_brands (
+  workspace text primary key,
+  brand jsonb not null,
+  logo bytea,
+  logo_type text,
+  updated_at timestamptz not null default now(),
+  updated_by text
+);
+alter table fieldkit_responses add column if not exists consent jsonb;
+create table if not exists fieldkit_domains (
+  domain text primary key,
+  workspace text not null,
+  token text not null,
+  verified_at timestamptz,
+  created_at timestamptz not null default now(),
+  created_by text
+);
+create index if not exists fieldkit_domains_workspace on fieldkit_domains (workspace);
 `;
+
+/** A domain a workspace's portal answers on (DNK-99); `token` is what its DNS TXT record proves. */
+export interface Domain {
+  domain: string;
+  token: string;
+  verified: boolean;
+}
+
+/** A domain name an owner may add: lowercase labels and a top-level name in letters. */
+export const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/** Another workspace already added this domain. */
+export class DomainTaken extends Error {
+  override name = 'DomainTaken';
+}
 
 /** How long a form keeps its responses, in days: 12 months unless its owners choose otherwise. */
 export const RETENTION = { default: 365, min: 30, max: 3650 };
@@ -73,9 +106,16 @@ export interface StoredForm extends StoredSummary {
 
 export interface Published {
   id: string;
+  workspace: string;
   key: string;
   version: number;
   contract: Json;
+}
+
+/** The consent a respondent gave (DNK-93): the words they agreed to, and when. */
+export interface Consent {
+  at: string;
+  text: { en: string; fr: string };
 }
 
 export interface StoredResponse {
@@ -84,9 +124,17 @@ export interface StoredResponse {
   version: number;
   receivedAt: string;
   answers: Json;
+  /** `null` when the portal asks for no consent. */
+  consent: Consent | null;
 }
 
 /** Which responses to read: received between two days (inclusive), or whose reference contains a text. */
+/** A workspace's own brand (DNK-100), kept as the server reads it: see `readBrand`. */
+export interface StoredBrand {
+  brand: Json;
+  logo: { body: Uint8Array; type: string } | null;
+}
+
 export interface ResponseFilter {
   from?: string;
   to?: string;
@@ -99,6 +147,7 @@ interface ResponseRow {
   version: number;
   received_at: Date;
   answers: Json;
+  consent: Consent | null;
 }
 
 function responseOf(row: ResponseRow): StoredResponse {
@@ -108,6 +157,7 @@ function responseOf(row: ResponseRow): StoredResponse {
     version: row.version,
     receivedAt: row.received_at.toISOString(),
     answers: row.answers,
+    consent: row.consent,
   };
 }
 
@@ -172,6 +222,22 @@ left join lateral (
   select version, published_at from fieldkit_form_versions where form = f.id order by version desc limit 1
 ) v on true`;
 
+interface BrandRow {
+  brand: Json;
+  logo: Buffer | null;
+  logo_type: string | null;
+}
+
+function brandOf(row: BrandRow | undefined): StoredBrand | null {
+  if (row === undefined) {
+    return null;
+  }
+  return {
+    brand: row.brand,
+    logo: row.logo === null || row.logo_type === null ? null : { body: new Uint8Array(row.logo), type: row.logo_type },
+  };
+}
+
 export type Store = Awaited<ReturnType<typeof store>>;
 
 /**
@@ -181,11 +247,17 @@ export type Store = Awaited<ReturnType<typeof store>>;
 export async function store(pool: pg.Pool) {
   await pool.query(TABLES);
 
-  async function audit(actor: string, workspace: string, action: string, detail: Json): Promise<void> {
+  async function audit(
+    actor: string,
+    workspace: string,
+    action: string,
+    detail: Json,
+    area: 'form' | 'workspace' = 'form',
+  ): Promise<void> {
     await pool.query('insert into fieldkit_audit (actor, workspace, action, detail) values ($1, $2, $3, $4)', [
       actor,
       workspace,
-      `form.${action}`,
+      `${area}.${action}`,
       detail,
     ]);
   }
@@ -222,6 +294,128 @@ export async function store(pool: pg.Pool) {
         [workspace, user],
       );
       return rows.some((row) => row.role.split(',').some((role) => role === 'owner' || role === 'editor'));
+    },
+
+    /** Whether the user owns the workspace: only owners change its brand. */
+    async isOwner(workspace: string, user: string): Promise<boolean> {
+      const { rows } = await pool.query<{ role: string }>(
+        'select role from member where "organizationId" = $1 and "userId" = $2',
+        [workspace, user],
+      );
+      return rows.some((row) => row.role.split(',').includes('owner'));
+    },
+
+    /** The workspace's brand, or `null` while it uses the installation's. */
+    async brand(workspace: string): Promise<StoredBrand | null> {
+      const { rows } = await pool.query<BrandRow>(
+        'select brand, logo, logo_type from fieldkit_brands where workspace = $1',
+        [workspace],
+      );
+      return brandOf(rows[0]);
+    },
+
+    /** The brand of the workspace a form belongs to, for its public page. */
+    async brandOfForm(key: string): Promise<StoredBrand | null> {
+      const { rows } = await pool.query<BrandRow>(
+        `select b.brand, b.logo, b.logo_type from fieldkit_brands b
+         join fieldkit_forms f on f.workspace = b.workspace where f.key = $1`,
+        [key],
+      );
+      return brandOf(rows[0]);
+    },
+
+    /** Sets the workspace's brand; `logo` `undefined` keeps the current one, `null` removes it. */
+    async saveBrand(
+      workspace: string,
+      actor: string,
+      brand: Json,
+      logo: StoredBrand['logo'] | undefined,
+    ): Promise<void> {
+      const keep = logo === undefined;
+      await pool.query(
+        `insert into fieldkit_brands (workspace, brand, logo, logo_type, updated_by) values ($1, $2, $3, $4, $5)
+         on conflict (workspace) do update set brand = excluded.brand, updated_at = now(), updated_by = excluded.updated_by,
+           logo = case when $6 then fieldkit_brands.logo else excluded.logo end,
+           logo_type = case when $6 then fieldkit_brands.logo_type else excluded.logo_type end`,
+        [workspace, brand, logo?.body ?? null, logo?.type ?? null, actor, keep],
+      );
+      await pool.query('insert into fieldkit_audit (actor, workspace, action, detail) values ($1, $2, $3, $4)', [
+        actor,
+        workspace,
+        'workspace.brand',
+        { logo: keep ? 'kept' : logo === null ? 'none' : logo.type },
+      ]);
+    },
+
+    /** Goes back to the installation's brand. */
+    async removeBrand(workspace: string, actor: string): Promise<void> {
+      const { rowCount } = await pool.query('delete from fieldkit_brands where workspace = $1', [workspace]);
+      if ((rowCount ?? 0) > 0) {
+        await pool.query('insert into fieldkit_audit (actor, workspace, action, detail) values ($1, $2, $3, $4)', [
+          actor,
+          workspace,
+          'workspace.brand.remove',
+          {},
+        ]);
+      }
+    },
+
+    async domains(workspace: string): Promise<Domain[]> {
+      const { rows } = await pool.query<{ domain: string; token: string; verified: boolean }>(
+        `select domain, token, verified_at is not null as verified from fieldkit_domains
+         where workspace = $1 order by created_at`,
+        [workspace],
+      );
+      return rows;
+    },
+
+    /** Adds a domain to prove; one another workspace has added is refused. */
+    async addDomain(workspace: string, actor: string, domain: string): Promise<Domain> {
+      const token = randomBytes(16).toString('hex');
+      try {
+        await pool.query(
+          'insert into fieldkit_domains (domain, workspace, token, created_by) values ($1, $2, $3, $4)',
+          [domain, workspace, token, actor],
+        );
+      } catch (error) {
+        if ((error as { code?: string }).code === '23505') {
+          throw new DomainTaken(domain);
+        }
+        throw error;
+      }
+      await audit(actor, workspace, 'domain.add', { domain }, 'workspace');
+      return { domain, token, verified: false };
+    },
+
+    async markVerified(workspace: string, actor: string, domain: string): Promise<boolean> {
+      const { rowCount } = await pool.query(
+        'update fieldkit_domains set verified_at = coalesce(verified_at, now()) where workspace = $1 and domain = $2',
+        [workspace, domain],
+      );
+      if ((rowCount ?? 0) > 0) {
+        await audit(actor, workspace, 'domain.verify', { domain }, 'workspace');
+      }
+      return (rowCount ?? 0) > 0;
+    },
+
+    async removeDomain(workspace: string, actor: string, domain: string): Promise<boolean> {
+      const { rowCount } = await pool.query('delete from fieldkit_domains where workspace = $1 and domain = $2', [
+        workspace,
+        domain,
+      ]);
+      if ((rowCount ?? 0) > 0) {
+        await audit(actor, workspace, 'domain.remove', { domain }, 'workspace');
+      }
+      return (rowCount ?? 0) > 0;
+    },
+
+    /** The workspace whose portal a proven domain shows; `null` for any other domain. */
+    async portalOf(domain: string): Promise<string | null> {
+      const { rows } = await pool.query<{ workspace: string }>(
+        'select workspace from fieldkit_domains where domain = $1 and verified_at is not null',
+        [domain],
+      );
+      return rows[0]?.workspace ?? null;
     },
 
     async list(workspace: string): Promise<StoredSummary[]> {
@@ -322,7 +516,7 @@ export async function store(pool: pg.Pool) {
     /** The latest published version of each form, for the public page. */
     async published(): Promise<Published[]> {
       const { rows } = await pool.query<Published>(
-        `select distinct on (f.id) f.id, f.key, v.version, v.contract
+        `select distinct on (f.id) f.id, f.workspace, f.key, v.version, v.contract
          from fieldkit_forms f join fieldkit_form_versions v on v.form = f.id
          order by f.id, v.version desc`,
       );
@@ -330,10 +524,16 @@ export async function store(pool: pg.Pool) {
     },
 
     /** Keeps a response to a published version (DNK-98). */
-    async record(form: string, version: number, reference: string, answers: Json): Promise<void> {
+    async record(
+      form: string,
+      version: number,
+      reference: string,
+      answers: Json,
+      consent: Consent | null = null,
+    ): Promise<void> {
       await pool.query(
-        'insert into fieldkit_responses (id, form, version, reference, answers) values ($1, $2, $3, $4, $5)',
-        [randomUUID(), form, version, reference, answers],
+        'insert into fieldkit_responses (id, form, version, reference, answers, consent) values ($1, $2, $3, $4, $5, $6)',
+        [randomUUID(), form, version, reference, answers, consent],
       );
     },
 
@@ -387,7 +587,7 @@ export async function store(pool: pg.Pool) {
       values.push(page.offset);
       const offset = at();
       const { rows } = await pool.query<ResponseRow>(
-        `select id, reference, version, received_at, answers from fieldkit_responses where ${clause}
+        `select id, reference, version, received_at, answers, consent from fieldkit_responses where ${clause}
          order by received_at desc, id limit ${limit} offset ${offset}`,
         values,
       );
@@ -398,7 +598,7 @@ export async function store(pool: pg.Pool) {
     /** One response in full; who opened it is audited. */
     async response(workspace: string, actor: string, id: string, response: string): Promise<StoredResponse | null> {
       const { rows } = await pool.query<ResponseRow>(
-        `select r.id, r.reference, r.version, r.received_at, r.answers
+        `select r.id, r.reference, r.version, r.received_at, r.answers, r.consent
          from fieldkit_responses r join fieldkit_forms f on f.id = r.form
          where f.workspace = $1 and f.id = $2 and r.id = $3`,
         [workspace, id, response],

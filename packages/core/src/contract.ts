@@ -354,3 +354,16 @@ export function colourOf(contract: unknown): string | null {
   const primary = isObject(theme) ? theme.primary : undefined;
   return typeof primary === 'string' && COLOUR.test(primary) ? primary.toLowerCase() : null;
 }
+
+/** How a form is shown: one question per screen, or its steps as pages of questions (DNK-101). */
+export const LAYOUTS = ['questions', 'pages'] as const;
+export type Layout = (typeof LAYOUTS)[number];
+
+/**
+ * The owner's choice from `x-donka.form.layout`, or `null` when left to the mode: one question
+ * per screen for the public, pages for a branch agent.
+ */
+export function layoutOf(contract: unknown): Layout | null {
+  const layout = formHints(contract).layout;
+  return LAYOUTS.find((known) => known === layout) ?? null;
+}

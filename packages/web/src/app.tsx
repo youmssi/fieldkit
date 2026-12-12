@@ -21,9 +21,9 @@ import { Checkbox } from '@donka/fieldkit-ui/components/checkbox';
 import { Label } from '@donka/fieldkit-ui/components/label';
 import { useEffect, useRef, useState } from 'react';
 
-import { contract, forms, submit, type Decided, type FormSummary } from './api.ts';
+import { contract, forms, modes, submit, type Decided, type FormSummary, type Modes } from './api.ts';
 import { sections } from './catalogue.ts';
-import { applyAppearance, brand, FIELDKIT, type BrandSummary } from './brand.ts';
+import { applyAppearance, brand, FIELDKIT, pointBrandCss, type BrandSummary } from './brand.ts';
 import { embedded, pathOf, reportHeight, routeOf, type Route } from './route.ts';
 
 const WORDS = {
@@ -34,6 +34,11 @@ const WORDS = {
     loading: 'Loading…',
     unavailable: 'This service is unavailable for the moment. Your answers are kept; try again shortly.',
     retry: 'Try again',
+    assistedAs: (name: string) => `Assisted mode: you fill this form with the client, signed in as ${name}.`,
+    agentsOnly: 'Forms here are filled by branch agents, signed in with their second step.',
+    agentSignIn: 'Sign in as an agent',
+    openInStudio: 'Open the request in Studio',
+    studioPending: 'Studio will receive this request shortly; it appears there under the reference.',
     limited: (seconds: number) => `Too many attempts. Try again in ${String(seconds)} seconds.`,
     invalid: 'Some answers changed meaning since the form opened. Check them and send again.',
     closedNow: 'This form closed while you were answering. Your answers were not sent.',
@@ -70,6 +75,12 @@ const WORDS = {
     loading: 'Chargement…',
     unavailable: 'Ce service est momentanément indisponible. Vos réponses sont conservées ; réessayez dans un instant.',
     retry: 'Réessayer',
+    assistedAs: (name: string) =>
+      `Mode assisté : vous remplissez ce formulaire avec le client, connecté en tant que ${name}.`,
+    agentsOnly: 'Ici, les formulaires sont remplis par les agents en agence, connectés avec leur seconde étape.',
+    agentSignIn: 'Se connecter comme agent',
+    openInStudio: 'Ouvrir la demande dans Studio',
+    studioPending: 'Studio recevra cette demande dans un instant ; elle y apparaîtra sous la référence.',
     limited: (seconds: number) => `Trop de tentatives. Réessayez dans ${String(seconds)} secondes.`,
     invalid: 'Certaines réponses ne sont plus valables depuis l’ouverture du formulaire. Vérifiez-les et renvoyez.',
     closedNow: 'Ce formulaire a fermé pendant que vous répondiez. Vos réponses n’ont pas été envoyées.',
@@ -161,6 +172,7 @@ type Screen =
   | { kind: 'result'; result: Decided }
   | { kind: 'received'; reference: string; ending: Ending | null }
   | { kind: 'not-found' }
+  | { kind: 'agents-only' }
   | { kind: 'unavailable' };
 
 export function App() {
@@ -182,6 +194,11 @@ export function App() {
     };
   }, [colour]);
   const [notice, setNotice] = useState<string | null>(null);
+  /** Who may fill forms here, and the agent signed in (DNK-93). */
+  const [allowed, setAllowed] = useState<Modes | null>(null);
+  const agent = allowed?.agent ?? null;
+  // An agent's client's answers are never kept in the browser of a shared branch computer.
+  const assisted = agent !== null;
   const [identity, setIdentity] = useState<BrandSummary>(FIELDKIT);
   const honeypot = useRef<HTMLInputElement>(null);
   const page = useRef<HTMLElement>(null);
@@ -196,10 +213,12 @@ export function App() {
 
   useEffect(() => applyAppearance(identity.appearance), [identity.appearance]);
 
+  /** The form whose workspace's brand the page wears; `null` for the portal's own (DNK-100). */
+  const [branded, setBranded] = useState<string | null>(null);
   useEffect(() => {
-    // Once, when the page opens.
-    void brand().then(setIdentity);
-  }, []);
+    pointBrandCss(branded);
+    void brand(branded).then(setIdentity);
+  }, [branded]);
 
   useEffect(() => {
     if (!inFrame || page.current === null || window.parent === window) {
@@ -208,10 +227,10 @@ export function App() {
     return reportHeight(window.parent, page.current);
   }, [inFrame]);
 
-  async function open(summary: FormSummary) {
+  async function open(summary: FormSummary, asAgent: boolean) {
     setScreen({ kind: 'loading' });
     try {
-      const served = await contract(summary.key);
+      const served = await contract(summary.key, asAgent);
       const full = readContract(served.contract);
       const form = served.selfService ? selfService(full) : full;
       const kept = new Set(form.fields.map((field) => field.path));
@@ -225,6 +244,7 @@ export function App() {
         ending: endingOf(served.contract),
       };
       setColour(colourOf(served.contract));
+      setBranded(summary.key);
       setScreen({ kind: 'intro', opened });
     } catch {
       setScreen({ kind: 'unavailable' });
@@ -234,13 +254,20 @@ export function App() {
   async function show(route: Route) {
     setNotice(null);
     setColour(null);
+    setBranded(null);
     setScreen({ kind: 'loading' });
     try {
-      const list = await forms();
+      const [list, offered] = await Promise.all([forms(), modes()]);
+      setAllowed(offered);
+      const asAgent = offered.agent !== null;
+      if (!offered.selfService && !asAgent) {
+        setScreen({ kind: 'agents-only' });
+        return;
+      }
       if (route.kind === 'form') {
         const found = list.find((summary) => summary.key === route.key);
         if (found) {
-          await open(found);
+          await open(found, asAgent);
         } else {
           setScreen({ kind: 'not-found' });
         }
@@ -250,7 +277,7 @@ export function App() {
       if (only) {
         // A portal with a single form opens it at its own address.
         window.history.replaceState(null, '', pathOf({ kind: 'form', key: only.key }) + window.location.search);
-        await open(only);
+        await open(only, asAgent);
       } else {
         setScreen({ kind: 'choose', list });
       }
@@ -277,7 +304,11 @@ export function App() {
   async function send(opened: Opened, answers: Answers) {
     setNotice(null);
     const key = opened.summary.key;
-    const sent = await submit(key, answers, honeypot.current?.value ?? '');
+    // The questions open only once the consent is ticked (Intro).
+    const sent = await submit(key, answers, honeypot.current?.value ?? '', identity.consent !== null, {
+      assisted,
+      locale,
+    });
     if (sent.kind === 'decided') {
       write(`fieldkit:answers:${key}`, null);
       setScreen({ kind: 'result', result: sent });
@@ -336,7 +367,22 @@ export function App() {
         </Alert>
       ) : null}
 
+      {agent !== null ? (
+        <Alert role="status">
+          <AlertDescription>{words.assistedAs(agent.name)}</AlertDescription>
+        </Alert>
+      ) : null}
+
       {screen.kind === 'loading' ? <p className="text-muted-foreground">{words.loading}</p> : null}
+
+      {screen.kind === 'agents-only' ? (
+        <div className="flex flex-col items-start gap-4">
+          <p>{words.agentsOnly}</p>
+          <Button asChild size="lg" className="h-12 text-base">
+            <a href={`/account/sign-in?next=${encodeURIComponent(window.location.pathname)}`}>{words.agentSignIn}</a>
+          </Button>
+        </div>
+      ) : null}
 
       {screen.kind === 'unavailable' ? (
         <div className="flex flex-col items-start gap-4">
@@ -406,9 +452,11 @@ export function App() {
             layout={screen.opened.layout}
             review
             startAt={screen.startAt}
-            initialAnswers={savedAnswers(screen.opened.summary.key)}
+            initialAnswers={assisted ? {} : savedAnswers(screen.opened.summary.key)}
             onAnswersChange={(answers) => {
-              write(`fieldkit:answers:${screen.opened.summary.key}`, JSON.stringify(answers));
+              if (!assisted) {
+                write(`fieldkit:answers:${screen.opened.summary.key}`, JSON.stringify(answers));
+              }
             }}
             onSubmit={(_request, answers) => {
               setNotice(null);
@@ -705,6 +753,17 @@ function Result({ result, locale, onAgain }: { result: Decided; locale: Locale; 
       </Badge>
       <p className="text-lg">{text(result.text, locale)}</p>
       <Reference reference={result.reference} locale={locale} />
+      {result.studio ? (
+        result.studio.link === null ? (
+          <p className="text-sm text-muted-foreground">{words.studioPending}</p>
+        ) : (
+          <Button asChild size="lg" className="h-12 self-start text-base">
+            <a href={result.studio.link} target="_blank" rel="noopener noreferrer">
+              {words.openInStudio}
+            </a>
+          </Button>
+        )
+      ) : null}
       {result.documents.length > 0 ? (
         <div className="flex flex-col gap-2">
           <h2 className="text-base font-semibold">{words.documents}</h2>

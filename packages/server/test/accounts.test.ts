@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 
+import { createHmac } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -18,9 +19,12 @@ import {
   app,
   FIELDKIT_BRAND,
   loadConfig,
+  runtime,
   store,
+  studio,
   type Accounts,
   type Config,
+  type Fetch,
   type Mail,
   type Store,
 } from '../src/index.ts';
@@ -31,6 +35,8 @@ const ORIGIN = 'http://forms.test';
 
 const base: Config = {
   runtime: null,
+  studio: null,
+  modes: { selfService: true, assisted: null },
   catalogues: [],
   forms: [],
   webhookSecret: null,
@@ -39,6 +45,7 @@ const base: Config = {
   logo: null,
   portal: { headline: null, consent: null },
   publicHosts: [],
+  customDomains: null,
   host: '127.0.0.1',
   port: 8070,
   rateLimit: 20,
@@ -141,6 +148,22 @@ describe('without a database (DNK-96)', () => {
       oidc: null,
     });
     assert.throws(() => loadConfig({ ...full, FIELDKIT_OIDC_ISSUER: 'https://id.example.org' }), /CLIENT_ID/);
+    // Who fills a form (DNK-93): the applicant by default; agents need the database and a workspace.
+    assert.deepEqual(loadConfig(full).modes, { selfService: true, assisted: null });
+    assert.throws(() => loadConfig({ ...full, FIELDKIT_MODES: 'kiosk' }), /FIELDKIT_MODES: self_service, assisted/);
+    assert.throws(() => loadConfig({ ...full, FIELDKIT_MODES: 'assisted' }), /FIELDKIT_AGENTS_WORKSPACE/);
+    assert.deepEqual(loadConfig({ ...full, FIELDKIT_MODES: 'assisted', FIELDKIT_AGENTS_WORKSPACE: 'agents' }).modes, {
+      selfService: false,
+      assisted: { workspace: 'agents' },
+    });
+    assert.deepEqual(
+      loadConfig({ ...full, FIELDKIT_MODES: 'self_service, assisted', FIELDKIT_AGENTS_WORKSPACE: 'agents' }).modes,
+      { selfService: true, assisted: { workspace: 'agents' } },
+    );
+    assert.throws(
+      () => loadConfig({ ...env, FIELDKIT_DATABASE_URL: undefined, FIELDKIT_MODES: 'assisted' }),
+      /assisted needs FIELDKIT_DATABASE_URL/,
+    );
     assert.equal(
       loadConfig({
         ...full,
@@ -212,12 +235,29 @@ async function identityProvider() {
   return { state, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
+/** The code an authenticator app shows now for an `otpauth://` link (RFC 6238, SHA-1, 6 digits). */
+function totp(uri: string, at = Date.now()): string {
+  const encoded = new URL(uri).searchParams.get('secret') ?? '';
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '';
+  for (const letter of encoded.replace(/=+$/, '').toUpperCase()) {
+    bits += alphabet.indexOf(letter).toString(2).padStart(5, '0');
+  }
+  const key = Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(at / 30_000)));
+  const digest = createHmac('sha1', key).update(counter).digest();
+  const offset = (digest.at(-1) ?? 0) & 0xf;
+  return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+}
+
 describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, () => {
   const mails: Mail[] = [];
   let signIn: Accounts;
   let server: ReturnType<typeof app>;
   let forms: Store;
   let provider: Awaited<ReturnType<typeof identityProvider>>;
+  let accountSettings: NonNullable<Config['accounts']>;
 
   before(async () => {
     provider = await identityProvider();
@@ -232,6 +272,7 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
       mail: { url: 'smtp://unused', from: 'forms@forms.test' },
       oidc: { issuer: provider.state.issuer, clientId: 'fieldkit', clientSecret: 'x', name: 'Bank sign-in' },
     };
+    accountSettings = settings;
     signIn = await accounts(settings, { send: (mail) => Promise.resolve(void mails.push(mail)) }, silent);
     const contact = newDraft({ en: 'Contact', fr: 'Contact' });
     contact.pages[0]?.questions.push({ ...newQuestion('email', new Set()), label: { en: 'Email', fr: 'E-mail' } });
@@ -604,6 +645,8 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
 
     const opened = await owner.call(`${forms_}/${id}/responses/${rows[1]?.id ?? ''}`);
     assert.deepEqual(opened.json.answers, { [comment.key]: 'Très "bien"' });
+    // This portal asks no consent, so none is recorded.
+    assert.equal(opened.json.consent, null);
 
     // The export: UTF-8 with a mark, a header, formulas neutralised, quotes doubled.
     const exported = await server.request(`${ORIGIN}${forms_}/${id}/responses.csv`, {
@@ -645,6 +688,342 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
       'form.responses.list',
     ]);
     assert.ok(audit.rows.every((row) => row.actor !== null));
+  });
+
+  it('lets a workspace owner set its brand after a preview, which its forms then carry (DNK-100)', async () => {
+    const owner = new Browser(server, '203.0.113.80');
+    await owner.call('/api/auth/sign-in/email', { email: 'amina@bank.example', password: 'a brand new long password' });
+    const workspace = String(
+      (await owner.call('/api/auth/organization/create', { name: 'Coopérative', slug: 'coop-1' })).json.id,
+    );
+    const brand_ = `/api/workspaces/${workspace}/brand`;
+    const draft = newDraft({ en: 'Join', fr: 'Adhérer' });
+    draft.pages[0]?.questions.push({ ...newQuestion('short', new Set()), label: { en: 'Name', fr: 'Nom' } });
+    const id = String(
+      (await owner.call(`/api/workspaces/${workspace}/forms`, { key: 'adherer', contract: contractOf(draft) })).json.id,
+    );
+    assert.equal((await owner.call(`/api/workspaces/${workspace}/forms/${id}/publish`, {})).status, 200);
+
+    // Until then the workspace and its forms use the installation's brand.
+    assert.deepEqual((await owner.call(brand_)).json, { brand: null, logo: null, owner: true });
+    assert.equal(await (await server.request('/brand.css?form=adherer')).text(), '');
+
+    // A preview shows a change inside the owner's page only, and names an unreadable colour.
+    const brand = { name: 'Coop Verte', primary: '#1b5e20', font: 'inter', radius: 0.5, appearance: 'light' };
+    const preview = await owner.call(`${brand_}/preview`, { brand });
+    assert.match(String(preview.json.css), /html \[data-brand-preview\] \{[^}]*--primary: #1b5e20;/);
+    assert.match(String(preview.json.css), /html \.dark\[data-brand-preview\] \{/);
+    const pale = await owner.call(`${brand_}/preview`, { brand: { ...brand, primary: '#ffff00' } });
+    assert.equal(pale.status, 422);
+    assert.match(String(pale.json.reason), /^primary: /);
+
+    // An editor sees and previews it; only an owner saves it.
+    const editor = new Browser(server, '203.0.113.81');
+    await editor.call('/api/auth/sign-in/email', { email: 'kofi@bank.example', password: 'kofi has a long password' });
+    const kofi = await signIn.pool.query<{ id: string }>(`select id from "user" where email = 'kofi@bank.example'`);
+    await signIn.pool.query(
+      `insert into member (id, "organizationId", "userId", role, "createdAt") values ('coop-editor', $1, $2, 'editor', now())`,
+      [workspace, kofi.rows[0]?.id],
+    );
+    assert.equal((await editor.call(brand_)).json.owner, false);
+    assert.equal((await editor.call(`${brand_}/preview`, { brand })).status, 200);
+    assert.equal((await editor.call(brand_, { brand }, 'en', 'PUT')).status, 403);
+    assert.equal((await editor.call(brand_, undefined, 'en', 'DELETE')).status, 403);
+
+    const svg = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64')}`;
+    assert.equal((await owner.call(brand_, { brand, logo: 'data:text/html;base64,PGI+' }, 'en', 'PUT')).status, 422);
+    const saved = await owner.call(brand_, { brand, logo: svg }, 'en', 'PUT');
+    assert.equal(saved.status, 200);
+    assert.deepEqual((await owner.call(brand_)).json.logo, svg);
+
+    // The form's page carries it; the rest of the portal keeps the installation's.
+    assert.deepEqual(await (await server.request('/api/brand?form=adherer')).json(), {
+      name: { en: 'Coop Verte', fr: 'Coop Verte' },
+      logo: '/brand/logo?form=adherer',
+      appearance: 'light',
+      headline: null,
+      consent: null,
+    });
+    assert.match(
+      await (await server.request('/brand.css?form=adherer')).text(),
+      /html:root \{[^}]*--primary: #1b5e20;/,
+    );
+    const logo = await server.request('/brand/logo?form=adherer');
+    assert.equal(logo.headers.get('content-type'), 'image/svg+xml');
+    assert.match(logo.headers.get('content-security-policy') ?? '', /sandbox/);
+    assert.equal(await (await server.request('/brand.css')).text(), '');
+    assert.equal(((await (await server.request('/api/brand')).json()) as { logo: unknown }).logo, null);
+
+    // Saving without a logo keeps it; going back to the installation's brand removes both.
+    assert.equal((await owner.call(brand_, { brand: { ...brand, radius: 1 } }, 'en', 'PUT')).status, 200);
+    assert.deepEqual((await owner.call(brand_)).json.logo, svg);
+    assert.equal((await owner.call(brand_, undefined, 'en', 'DELETE')).status, 204);
+    assert.equal((await server.request('/brand/logo?form=adherer')).status, 404);
+
+    const audit = await signIn.pool.query<{ action: string }>(
+      `select action from fieldkit_audit where workspace = $1 and action like 'workspace.brand%' order by id`,
+      [workspace],
+    );
+    assert.deepEqual(
+      audit.rows.map((row) => row.action),
+      ['workspace.brand', 'workspace.brand', 'workspace.brand.remove'],
+    );
+  });
+
+  it('lets a workspace owner prove a domain of their own, which then shows only its forms (DNK-99)', async () => {
+    const records = new Map<string, string[][]>();
+    const hosted = app({
+      config: { ...base, accounts: accountSettings, customDomains: { target: 'portals.fieldkit.example' } },
+      stored: forms,
+      runtime: null,
+      webhooks: null,
+      log: silent,
+      remote: (context) => (context.env as { address?: string } | undefined)?.address,
+      accounts: signIn,
+      resolveTxt: (name) => {
+        const found = records.get(name);
+        return found === undefined ? Promise.reject(new Error('ENOTFOUND')) : Promise.resolve(found);
+      },
+    });
+    const owner = new Browser(hosted, '203.0.113.90');
+    await owner.call('/api/auth/sign-in/email', { email: 'amina@bank.example', password: 'a brand new long password' });
+    const workspace = String(
+      (await owner.call('/api/auth/organization/create', { name: 'Portail', slug: 'portail-1' })).json.id,
+    );
+    const other = String(
+      (await owner.call('/api/auth/organization/create', { name: 'Autre', slug: 'autre-1' })).json.id,
+    );
+    const draft = newDraft({ en: 'Request', fr: 'Demande' });
+    draft.pages[0]?.questions.push({ ...newQuestion('short', new Set()), label: { en: 'Name', fr: 'Nom' } });
+    const id = String(
+      (await owner.call(`/api/workspaces/${workspace}/forms`, { key: 'demande', contract: contractOf(draft) })).json.id,
+    );
+    assert.equal((await owner.call(`/api/workspaces/${workspace}/forms/${id}/publish`, {})).status, 200);
+    const domains = `/api/workspaces/${workspace}/domains`;
+
+    // Without hosted domains, owners add none.
+    assert.equal((await new Browser(hosted, '203.0.113.93').call(domains)).status, 401);
+    const plain = new Browser(server, '203.0.113.91');
+    plain.cookies = owner.cookies;
+    assert.equal((await plain.call(domains)).status, 404);
+
+    // An owner adds a domain: it is named, refused when it is not theirs to add, and must be proven.
+    assert.equal((await owner.call(domains, { domain: 'localhost' })).status, 400);
+    assert.equal((await owner.call(domains, { domain: 'portals.fieldkit.example' })).status, 400);
+    const added = await owner.call(domains, { domain: 'Formulaires.Coop.Example.' });
+    assert.equal(added.status, 201);
+    assert.equal(added.json.domain, 'formulaires.coop.example');
+    assert.equal(added.json.verified, false);
+    const proof = added.json.proof as { name: string; value: string };
+    assert.equal(proof.name, '_fieldkit.formulaires.coop.example');
+    assert.match(proof.value, /^fieldkit-verify=[0-9a-f]{32}$/);
+    assert.equal(
+      (await owner.call(`/api/workspaces/${other}/domains`, { domain: 'formulaires.coop.example' })).status,
+      409,
+    );
+    assert.deepEqual((await owner.call(domains)).json, {
+      target: 'portals.fieldkit.example',
+      domains: [{ domain: 'formulaires.coop.example', verified: false, proof }],
+    });
+
+    // No certificate and no portal of its own until the TXT record proves it.
+    const ask = (domain: string) => hosted.request(`http://fieldkit:8070/api/tls/ask?domain=${domain}`);
+    assert.equal((await ask('formulaires.coop.example')).status, 404);
+    const verify = `${domains}/formulaires.coop.example/verify`;
+    assert.equal((await owner.call(verify, {})).status, 422);
+    records.set(proof.name, [['fieldkit-verify=wrong']]);
+    assert.equal((await owner.call(verify, {})).status, 422);
+    records.set(proof.name, [['v=spf1 -all'], [proof.value.slice(0, 20), proof.value.slice(20)]]);
+    const verified = await owner.call(verify, {});
+    assert.equal(verified.status, 200);
+    assert.equal(verified.json.verified, true);
+    assert.equal((await ask('formulaires.coop.example')).status, 200);
+    assert.equal((await ask('elsewhere.example')).status, 404);
+
+    // On its domain, the portal lists only the workspace's forms.
+    const listed = await hosted.request('http://formulaires.coop.example/api/forms');
+    assert.deepEqual(
+      ((await listed.json()) as { forms: { key: string }[] }).forms.map((form) => form.key),
+      ['demande'],
+    );
+    assert.equal((await hosted.request('http://formulaires.coop.example/api/forms/contact/contract')).status, 404);
+    assert.equal((await hosted.request('http://formulaires.coop.example/api/forms/demande/contract')).status, 200);
+    // The whole portal on that domain wears the workspace's brand.
+    const brand = { name: 'Coop Portail', primary: '#1b5e20' };
+    assert.equal((await owner.call(`/api/workspaces/${workspace}/brand`, { brand }, 'en', 'PUT')).status, 200);
+    assert.match(
+      await (await hosted.request('http://formulaires.coop.example/brand.css')).text(),
+      /--primary: #1b5e20;/,
+    );
+    assert.deepEqual(
+      ((await (await hosted.request('http://formulaires.coop.example/api/brand')).json()) as { name: unknown }).name,
+      { en: 'Coop Portail', fr: 'Coop Portail' },
+    );
+    assert.equal(await (await hosted.request(`${ORIGIN}/brand.css`)).text(), '');
+
+    // An editor of the workspace does not manage its domains.
+    const editor = new Browser(hosted, '203.0.113.92');
+    await editor.call('/api/auth/sign-in/email', { email: 'kofi@bank.example', password: 'kofi has a long password' });
+    const kofi = await signIn.pool.query<{ id: string }>(`select id from "user" where email = 'kofi@bank.example'`);
+    await signIn.pool.query(
+      `insert into member (id, "organizationId", "userId", role, "createdAt") values ('portail-editor', $1, $2, 'editor', now())`,
+      [workspace, kofi.rows[0]?.id],
+    );
+    assert.equal((await editor.call(domains)).status, 403);
+
+    assert.equal((await owner.call(`${domains}/formulaires.coop.example`, undefined, 'en', 'DELETE')).status, 204);
+    assert.equal((await ask('formulaires.coop.example')).status, 404);
+    const audit = await signIn.pool.query<{ action: string }>(
+      `select action from fieldkit_audit where workspace = $1 and action like 'workspace.domain%' order by id`,
+      [workspace],
+    );
+    assert.deepEqual(
+      audit.rows.map((row) => row.action),
+      ['workspace.domain.add', 'workspace.domain.verify', 'workspace.domain.remove'],
+    );
+  });
+
+  it('lets a member of the agents’ workspace, signed in with the second step, fill a form with a client (DNK-93)', async () => {
+    const assessed = {
+      type: 'object',
+      'x-donka': {
+        form: {
+          title: { en: 'Salary loan', fr: 'Prêt' },
+          result: { field: 'outcome', values: { approve: { outcome: 'favourable' } } },
+        },
+      },
+      required: ['income'],
+      properties: {
+        income: { type: 'number', title: 'Income' },
+        nationalId: { type: 'string', title: 'National ID', 'x-donka': { identifier: true } },
+      },
+    };
+    const rules = {
+      paths: {
+        '/evaluate/salary.json': {
+          post: {
+            'x-gorules': { hasInputSchema: true },
+            requestBody: { content: { 'application/json': { schema: { properties: { context: assessed } } } } },
+          },
+        },
+      },
+    };
+    const toStudio: Record<string, unknown>[] = [];
+    const fetcher: Fetch = (input, init) => Promise.resolve(answer(input, init));
+    const answer = (input: Parameters<Fetch>[0], init: Parameters<Fetch>[1]) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      if (url.endsWith('/api/rules/credit')) {
+        return Response.json(rules);
+      }
+      if (url.includes('/evaluate/')) {
+        return Response.json(
+          { details: { releaseId: 'rel-1' }, result: { outcome: 'approve' } },
+          { headers: { 'x-decision-id': 'd-9' } },
+        );
+      }
+      toStudio.push(JSON.parse(typeof init?.body === 'string' ? init.body : 'null') as Record<string, unknown>);
+      return Response.json({ id: 'q-9', link: 'https://studio.bank.example/en/projects/request/?p=credit&r=q-9' });
+    };
+    const branch = app({
+      config: {
+        ...base,
+        accounts: accountSettings,
+        runtime: { url: 'http://runtime.internal', token: 'dnk_rt_x' },
+        studio: { url: 'http://studio.internal', token: 'dnk_log_x' },
+        forms: [
+          {
+            key: 'salary',
+            source: { kind: 'donka', project: 'credit', decision: 'salary.json' },
+            webhook: null,
+            layout: null,
+            closed: null,
+            embed: [],
+          },
+        ],
+        modes: { selfService: false, assisted: { workspace: 'agents-1' } },
+      },
+      stored: forms,
+      runtime: runtime(
+        { url: 'http://runtime.internal', token: 'dnk_rt_x', contractTtlMs: 0, timeoutMs: 1_000 },
+        fetcher,
+      ),
+      webhooks: null,
+      studio: studio(
+        { url: 'http://studio.internal', token: 'dnk_log_x', delaysMs: [], timeoutMs: 1_000 },
+        silent,
+        fetcher,
+      ),
+      log: silent,
+      remote: (context) => (context.env as { address?: string } | undefined)?.address,
+      accounts: signIn,
+    });
+
+    // Self-service is off on the internal network: an anonymous visitor gets no form.
+    const visitor = new Browser(branch, '203.0.113.120');
+    assert.deepEqual((await visitor.call('/api/modes')).json, { selfService: false, assisted: true, agent: null });
+    assert.equal((await visitor.call('/api/forms/salary/contract')).status, 403);
+    const anonymous = await visitor.call('/api/forms/salary/submissions', { answers: { income: 1 } });
+    assert.deepEqual(anonymous, { status: 403, json: { error: 'self_service_off' } });
+
+    const awa = new Browser(branch, '203.0.113.121');
+    await awa.call('/api/auth/sign-up/email', {
+      name: 'Awa Branch',
+      email: 'awa@bank.example',
+      password: 'a long enough password',
+    });
+    assert.equal((await awa.call('/api/auth/organization/create', { name: 'Agents', slug: 'agents-1' })).status, 200);
+    // A member without the second step is not an agent yet.
+    assert.equal((await awa.call('/api/modes')).json.agent, null);
+    const refused = await awa.call('/api/forms/salary/submissions', { mode: 'assisted', answers: { income: 1 } });
+    assert.deepEqual(refused, { status: 401, json: { error: 'agent_required' } });
+
+    // She turns the second step on with her authenticator app, then signs in again with it.
+    const enabled = await awa.call('/api/auth/two-factor/enable', { password: 'a long enough password' });
+    assert.equal(enabled.status, 200, JSON.stringify(enabled.json));
+    const uri = String(enabled.json.totpURI);
+    assert.equal((await awa.call('/api/auth/two-factor/verify-totp', { code: totp(uri) })).status, 200);
+    await awa.call('/api/auth/sign-out', {});
+    const first = await awa.call('/api/auth/sign-in/email', {
+      email: 'awa@bank.example',
+      password: 'a long enough password',
+    });
+    assert.equal(first.json.twoFactorRedirect, true);
+    assert.equal((await awa.call('/api/modes')).json.agent, null, 'no session before the second step');
+    assert.equal((await awa.call('/api/auth/two-factor/verify-totp', { code: totp(uri) })).status, 200);
+    assert.deepEqual((await awa.call('/api/modes')).json.agent, { name: 'Awa Branch', email: 'awa@bank.example' });
+
+    // The agent's form asks what identifies the client; the answer links to the request in Studio.
+    const served = await awa.call('/api/forms/salary/contract?mode=assisted');
+    assert.equal(served.json.selfService, false);
+    // Left to the mode, an agent fills pages of questions (DNK-101).
+    assert.equal(served.json.layout, 'pages');
+    const sent = await awa.call('/api/forms/salary/submissions', {
+      mode: 'assisted',
+      locale: 'fr',
+      answers: { income: 450000, nationalId: 'CM-1984-0042' },
+    });
+    assert.equal(sent.status, 200, JSON.stringify(sent.json));
+    assert.deepEqual(sent.json.studio, { link: 'https://studio.bank.example/en/projects/request/?p=credit&r=q-9' });
+    assert.equal(toStudio.length, 1);
+    const [request] = toStudio;
+    assert.ok(request);
+    assert.equal(request.mode, 'assisted');
+    assert.equal(request.locale, 'fr');
+    assert.deepEqual(request.agent, { name: 'Awa Branch', email: 'awa@bank.example' });
+    assert.deepEqual(request.answers, { income: 450000, nationalId: 'CM-1984-0042' });
+
+    // Someone with the second step but outside the agents' workspace is not an agent.
+    const kofi = new Browser(branch, '203.0.113.122');
+    await kofi.call('/api/auth/sign-up/email', {
+      name: 'Kofi',
+      email: 'kofi.agent@bank.example',
+      password: 'a long enough password',
+    });
+    const kofiUri = String(
+      (await kofi.call('/api/auth/two-factor/enable', { password: 'a long enough password' })).json.totpURI,
+    );
+    assert.equal((await kofi.call('/api/auth/two-factor/verify-totp', { code: totp(kofiUri) })).status, 200);
+    assert.equal((await kofi.call('/api/modes')).json.agent, null);
   });
 
   it('imports an XLSForm as a draft, listing what it leaves, and exports forms as XLSForm (DNK-72)', async () => {

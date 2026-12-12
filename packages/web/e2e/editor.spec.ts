@@ -26,6 +26,9 @@ test('a form owner builds a form, sees it on a phone, publishes it, and someone 
   await title.getByLabel('Anglais').fill('Join the club');
   await title.getByLabel('Français').fill('Rejoindre le club');
   await page.getByLabel('Adresse', { exact: true }).fill(key);
+  // The owner chooses pages of questions for everyone (DNK-101).
+  await page.getByRole('combobox', { name: 'Questions affichées' }).click();
+  await page.getByRole('option', { name: 'Pages de questions' }).click();
 
   // A multiple choice, then a long text moved above it.
   await page.getByRole('combobox', { name: 'Type' }).click();
@@ -68,6 +71,7 @@ test('a form owner builds a form, sees it on a phone, publishes it, and someone 
   await expect(page.getByText('Toutes les modifications sont enregistrées.')).toBeVisible();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Rejoindre le club' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Questions affichées' })).toHaveText('Pages de questions');
   await page.getByRole('button', { name: 'Publier' }).click();
   await expect(page.getByText('Publié. Il peut recevoir des réponses dès maintenant.')).toBeVisible();
   await expect(page.getByLabel('Lien')).toHaveValue(`http://127.0.0.1:8070/f/${key}`);
@@ -78,8 +82,9 @@ test('a form owner builds a form, sees it on a phone, publishes it, and someone 
   await expect(page.getByRole('heading', { name: 'Rejoindre le club' })).toBeVisible();
   await page.getByRole('checkbox', { name: 'J’accepte' }).check();
   await page.getByRole('button', { name: 'Commencer' }).click();
+  // Both questions on one page, as the owner chose.
+  await expect(page.getByText('Étape 1 sur 1', { exact: true })).toBeVisible();
   await page.getByRole('textbox', { name: 'Présentez-vous' }).fill('Je lis beaucoup.\nSurtout le soir.');
-  await page.getByRole('button', { name: 'Suivant' }).click();
   await page.getByRole('checkbox', { name: 'Romans' }).check();
   await page.getByRole('checkbox', { name: 'Poésie' }).check();
   await page.getByRole('button', { name: 'Vérifier mes réponses' }).click();
@@ -101,6 +106,8 @@ test('a form owner builds a form, sees it on a phone, publishes it, and someone 
   await page.getByRole('button', { name: `Ouvrir ${reference}` }).click();
   await expect(page.getByRole('heading', { name: reference })).toBeVisible();
   await expect(page.getByRole('definition').filter({ hasText: 'Je lis beaucoup.' })).toBeVisible();
+  // The consent the respondent ticked is kept with the answers, in the words they read.
+  await expect(page.getByText(/^Consentement donné le .*Banque Démo utilise vos réponses/)).toBeVisible();
 
   const [download] = await Promise.all([
     page.waitForEvent('download'),
@@ -168,4 +175,54 @@ test('a form owner imports an XLSForm, sees what was left out, and exports the f
     ['integer', 'people'],
     ['select_multiple list_crops', 'crops'],
   ]);
+});
+
+test('a workspace owner previews a brand, saves it, and the workspace’s forms carry it', async ({ page }, info) => {
+  const key = `adhesion-${info.project.name}`;
+  await page.goto('/account/sign-up');
+  await page.getByLabel('Votre nom').fill('Fatou Ndiaye');
+  await page.getByLabel('E-mail').fill(`fatou.${info.project.name}@coop.example`);
+  await page.getByLabel('Mot de passe').fill('un mot de passe assez long');
+  await page.getByRole('button', { name: 'Créer un compte' }).click();
+  await page.getByLabel('Nom de l’espace de travail').fill('Coopérative verte');
+  await page.getByRole('button', { name: 'Créer l’espace de travail' }).click();
+
+  // A published form, still in Fieldkit's colour.
+  await page.getByRole('button', { name: 'Nouveau formulaire' }).click();
+  const title = page.getByRole('group', { name: 'Titre', exact: true });
+  await title.getByLabel('Anglais').fill('Membership');
+  await title.getByLabel('Français').fill('Adhésion');
+  await page.getByLabel('Adresse', { exact: true }).fill(key);
+  await page.getByRole('button', { name: 'Ajouter une question' }).click();
+  await page.getByRole('group', { name: 'Question', exact: true }).getByLabel('Français').fill('Votre nom');
+  await expect(page.getByText('Toutes les modifications sont enregistrées.')).toBeVisible();
+  await page.getByRole('button', { name: 'Publier' }).click();
+  await expect(page.getByText('Publié. Il peut recevoir des réponses dès maintenant.')).toBeVisible();
+
+  // The preview names a colour people could not read, then shows a readable one; nothing is saved yet.
+  await page.goto('/account');
+  const brand = page.getByRole('region', { name: 'Marque' });
+  await expect(brand.getByLabel('Nom affiché sur vos formulaires')).toHaveValue('Coopérative verte');
+  await brand.getByLabel('Nom affiché sur vos formulaires').fill('Coop Verte');
+  await brand.getByLabel('Couleur principale', { exact: true }).last().fill('#ffff00');
+  await expect(brand.getByText(/Cette couleur est trop claire/)).toBeVisible();
+  await expect(brand.getByRole('button', { name: 'Enregistrer la marque' })).toBeDisabled();
+  await brand.getByLabel('Couleur principale', { exact: true }).last().fill('#1b5e20');
+  const light = brand.getByRole('group', { name: 'Aperçu · Clair' });
+  const dark = brand.getByRole('group', { name: 'Aperçu · Sombre' });
+  await expect(light.getByRole('button', { name: 'Continuer' })).toHaveCSS('background-color', 'rgb(27, 94, 32)');
+  // In dark mode the colour is lightened until it stands out.
+  await expect(dark.getByRole('button', { name: 'Continuer' })).not.toHaveCSS('background-color', 'rgb(27, 94, 32)');
+  await brand.getByRole('combobox', { name: 'Apparence' }).click();
+  await page.getByRole('option', { name: 'Claire' }).click();
+  await expect(dark).toHaveCount(0);
+  await brand.getByRole('button', { name: 'Enregistrer la marque' }).click();
+  await expect(brand.getByText('Marque enregistrée. Vos formulaires la portent désormais.')).toBeVisible();
+
+  // The form wears it: name, colour and light mode.
+  await page.goto(`/f/${key}`);
+  await expect(page.getByRole('heading', { name: 'Adhésion' })).toBeVisible();
+  await expect(page).toHaveTitle('Coop Verte');
+  await expect(page.locator('html')).not.toHaveClass(/dark/);
+  await expect(page.getByRole('button', { name: 'Commencer' })).toHaveCSS('background-color', 'rgb(27, 94, 32)');
 });

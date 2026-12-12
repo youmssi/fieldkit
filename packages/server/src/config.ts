@@ -6,9 +6,9 @@
  */
 import { readFileSync } from 'node:fs';
 
-import { ContractError, readContract } from '@donka/fieldkit-core';
+import { ContractError, LAYOUTS, readContract, type Layout } from '@donka/fieldkit-core';
 
-import { BrandError, FIELDKIT_BRAND, readBrand, type Brand } from './brand.ts';
+import { BrandError, FIELDKIT_BRAND, LOGO_MAX_BYTES, readBrand, type Brand } from './brand.ts';
 import { fileURLToPath } from 'node:url';
 
 /** A form drawn from a release published in Donka: its contract comes from the Runtime, which decides. */
@@ -33,8 +33,11 @@ export interface FormSetting {
   source: DonkaSource | FileSource;
   /** Where each submission is also sent, signed; `null` for none. */
   webhook: string | null;
-  /** How the public page asks: one question per screen (the default) or pages of questions. */
-  layout: Layout;
+  /**
+   * How the page asks: one question per screen or pages of questions; `null` leaves it to the
+   * contract's `x-donka.form.layout`, then to the mode (DNK-101).
+   */
+  layout: Layout | null;
   /** The message shown instead of the questions once the form is closed; `null` while it is open. */
   closed: Texts | null;
   /** Sites allowed to show the form in an iframe (`frame-ancestors`); none by default. */
@@ -62,19 +65,23 @@ export interface Portal {
 export interface CatalogueSetting {
   project: string;
   webhook: string | null;
-  layout: Layout;
+  layout: Layout | null;
   closed: Texts | null;
   embed: string[];
 }
 
-export const LAYOUTS = ['questions', 'pages'] as const;
-export type Layout = (typeof LAYOUTS)[number];
+export { LAYOUTS, type Layout };
 
 export interface Config {
   forms: FormSetting[];
   catalogues: CatalogueSetting[];
   /** The Donka Runtime; `null` when no form comes from Donka. */
   runtime: { url: string; token: string } | null;
+  /**
+   * Donka Studio's intake route (DNK-93): each request a Runtime answered goes there, with a
+   * decision-log token of the Runtime's environment. `null` when Studio receives none.
+   */
+  studio: { url: string; token: string } | null;
   /** The key webhook deliveries are signed with; `null` when no form has a webhook. */
   webhookSecret: string | null;
   /** The wait before each delivery attempt, in milliseconds: the first is the first attempt. */
@@ -101,8 +108,19 @@ export interface Config {
    * "not found". Empty answers on any, for a local trial.
    */
   publicHosts: string[];
+  /**
+   * Hosted Fieldkit (DNK-99): owners add their own domains and point them at `target`; a domain
+   * proven by its DNS TXT record shows the workspace's portal. `null` when owners add none.
+   */
+  customDomains: { target: string } | null;
   /** Sign-in and workspaces (DNK-96); `null` without a database, when only forms are served. */
   accounts: AccountsConfig | null;
+  /**
+   * Who fills a form (DNK-93): the applicant alone (`selfService`), and branch agents with a
+   * client (`assisted`): members of one workspace, signed in with a second step. On a bank's
+   * internal network only, self-service is off.
+   */
+  modes: { selfService: boolean; assisted: { workspace: string } | null };
 }
 
 export interface AccountsConfig {
@@ -320,13 +338,13 @@ function forms(env: Env): { forms: FormSetting[]; catalogues: CatalogueSetting[]
   parsed.forEach((item: unknown, index) => {
     const at = `${name}[${String(index)}]`;
     const entry = isObject(item) ? item : {};
-    const { key, webhook, layout = 'questions', catalogue } = entry;
+    const { key, webhook, layout = null, catalogue } = entry;
     const closed = closedOf(entry.closed, at);
     const embed = embedOf(entry.embed, at);
     if (webhook !== undefined && (typeof webhook !== 'string' || !/^https?:\/\/[^/]/.test(webhook))) {
       throw new ConfigError(`${at}.webhook: an http(s) URL`);
     }
-    if (!LAYOUTS.includes(layout as Layout)) {
+    if (layout !== null && !LAYOUTS.includes(layout as Layout)) {
       throw new ConfigError(`${at}.layout: "questions" (one question per screen) or "pages"`);
     }
     if (catalogue !== undefined) {
@@ -336,7 +354,13 @@ function forms(env: Env): { forms: FormSetting[]; catalogues: CatalogueSetting[]
       if (key !== undefined || entry.file !== undefined || entry.decision !== undefined) {
         throw new ConfigError(`${at}: a catalogue lists its own forms; give it no key, file or decision`);
       }
-      listed.catalogues.push({ project: catalogue, webhook: webhook ?? null, layout: layout as Layout, closed, embed });
+      listed.catalogues.push({
+        project: catalogue,
+        webhook: webhook ?? null,
+        layout: layout as Layout | null,
+        closed,
+        embed,
+      });
       return;
     }
     if (typeof key !== 'string' || !KEY.test(key)) {
@@ -350,7 +374,7 @@ function forms(env: Env): { forms: FormSetting[]; catalogues: CatalogueSetting[]
       key,
       source: source(entry, at),
       webhook: webhook ?? null,
-      layout: layout as Layout,
+      layout: layout as Layout | null,
       closed,
       embed,
     });
@@ -396,7 +420,7 @@ function logo(env: Env): Config['logo'] {
   } catch {
     throw new ConfigError(`FIELDKIT_BRAND_LOGO_FILE: cannot read ${file}`);
   }
-  if (body.byteLength > 512 * 1024) {
+  if (body.byteLength > LOGO_MAX_BYTES) {
     throw new ConfigError('FIELDKIT_BRAND_LOGO_FILE: at most 512 KB');
   }
   return { body, type };
@@ -436,6 +460,22 @@ function publicHosts(env: Env): string[] {
   return hosts;
 }
 
+function customDomains(env: Env, accounts: AccountsConfig | null): Config['customDomains'] {
+  const target = env.FIELDKIT_CUSTOM_DOMAINS_TARGET?.trim().toLowerCase();
+  if (!target) {
+    return null;
+  }
+  if (!HOST.test(target) || target.includes(':')) {
+    throw new ConfigError(`FIELDKIT_CUSTOM_DOMAINS_TARGET: ${JSON.stringify(target)} is not a domain name`);
+  }
+  if (accounts === null) {
+    throw new ConfigError(
+      'FIELDKIT_CUSTOM_DOMAINS_TARGET: needs FIELDKIT_DATABASE_URL, where owners add their domains',
+    );
+  }
+  return { target };
+}
+
 function delays(env: Env): number[] {
   const raw = env.FIELDKIT_WEBHOOK_RETRY_SECONDS ?? '0,5,30,120,600';
   const values = raw.split(',').map((part) => Number(part.trim()));
@@ -467,10 +507,24 @@ export function loadConfig(env: Env): Config {
     }
     runtime = { url: url.replace(/\/+$/, ''), token: secret(env, 'FIELDKIT_RUNTIME_TOKEN') };
   }
+  let studio: Config['studio'] = null;
+  if (env.FIELDKIT_STUDIO_URL) {
+    if (runtime === null) {
+      throw new ConfigError(
+        'FIELDKIT_STUDIO_URL: Studio receives requests the Runtime answered; no form comes from Donka',
+      );
+    }
+    if (!/^https?:\/\//.test(env.FIELDKIT_STUDIO_URL)) {
+      throw new ConfigError('FIELDKIT_STUDIO_URL: an http(s) URL');
+    }
+    studio = { url: env.FIELDKIT_STUDIO_URL.replace(/\/+$/, ''), token: secret(env, 'FIELDKIT_STUDIO_TOKEN') };
+  }
+  const owners = accounts(env);
   return {
     forms: listed,
     catalogues,
     runtime,
+    studio,
     webhookSecret: [...listed, ...catalogues].some((entry) => entry.webhook !== null)
       ? secret(env, 'FIELDKIT_WEBHOOK_SECRET')
       : null,
@@ -491,6 +545,31 @@ export function loadConfig(env: Env): Config {
     logo: logo(env),
     portal: portal(env),
     publicHosts: publicHosts(env),
-    accounts: accounts(env),
+    customDomains: customDomains(env, owners),
+    accounts: owners,
+    modes: modes(env, owners),
   };
+}
+
+function modes(env: Env, accounts: AccountsConfig | null): Config['modes'] {
+  const listed = (env.FIELDKIT_MODES ?? 'self_service')
+    .split(',')
+    .map((mode) => mode.trim())
+    .filter(Boolean);
+  if (listed.length === 0 || listed.some((mode) => mode !== 'self_service' && mode !== 'assisted')) {
+    throw new ConfigError('FIELDKIT_MODES: self_service, assisted, or both separated by a comma');
+  }
+  if (!listed.includes('assisted')) {
+    return { selfService: true, assisted: null };
+  }
+  if (accounts === null) {
+    throw new ConfigError('FIELDKIT_MODES: assisted needs FIELDKIT_DATABASE_URL, where agents sign in');
+  }
+  const workspace = env.FIELDKIT_AGENTS_WORKSPACE?.trim();
+  if (!workspace) {
+    throw new ConfigError(
+      'FIELDKIT_AGENTS_WORKSPACE: required with the assisted mode, the workspace whose members are agents',
+    );
+  }
+  return { selfService: listed.includes('self_service'), assisted: { workspace } };
 }

@@ -43,18 +43,21 @@ interface Options {
   brand?: Record<string, unknown>;
   list?: (typeof summary)[];
   closed?: { en: string; fr: string } | null;
+  modes?: { selfService: boolean; assisted: boolean; agent: { name: string; email: string } | null };
 }
 
 function server(submission: () => Response, options: Options = {}): Handler {
   return (url) => {
-    if (url === '/api/brand') {
+    if (url === '/api/brand' || url.startsWith('/api/brand?form=')) {
       return options.brand ? Response.json(options.brand) : new Response('', { status: 404 });
     }
     if (url === '/api/forms') return Response.json({ forms: options.list ?? [summary] });
-    if (url.endsWith('/contract'))
+    if (url === '/api/modes')
+      return Response.json(options.modes ?? { selfService: true, assisted: false, agent: null });
+    if (url.endsWith('/contract') || url.endsWith('/contract?mode=assisted'))
       return Response.json({
         contract,
-        selfService: true,
+        selfService: !url.endsWith('?mode=assisted'),
         decides: !url.includes('contact'),
         layout: 'pages',
         closed: options.closed ?? null,
@@ -110,9 +113,72 @@ describe('App', () => {
     expect(screen.getByText('Éligible a priori')).toBeVisible();
     expect(calls.at(-1)).toEqual({
       url: '/api/forms/salary-loan/submissions',
-      body: { answers: { income: 450000 }, website: '' },
+      body: { answers: { income: 450000 }, website: '', consent: false },
     });
     expect(localStorage.getItem('fieldkit:answers:salary-loan')).toBeNull();
+  });
+
+  it('sends an agent to sign in when the forms here are filled in branches only (DNK-93)', async () => {
+    serve(
+      server(() => new Response('', { status: 500 }), { modes: { selfService: false, assisted: true, agent: null } }),
+    );
+    render(<App />);
+
+    expect(
+      await screen.findByText(
+        'Ici, les formulaires sont remplis par les agents en agence, connectés avec leur seconde étape.',
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Se connecter comme agent' })).toHaveAttribute(
+      'href',
+      '/account/sign-in?next=%2F',
+    );
+    expect(screen.queryByRole('button', { name: 'Commencer' })).toBeNull();
+  });
+
+  it('lets a signed-in agent fill the form with a client and open the request in Studio (DNK-93)', async () => {
+    const user = userEvent.setup();
+    const calls = serve(
+      server(
+        () =>
+          Response.json({
+            reference: 'FK-7K2Q-9MXA',
+            outcome: 'favourable',
+            text: { en: 'You look eligible.', fr: 'Vous semblez éligible.' },
+            documents: [],
+            studio: { link: 'https://studio.bank.example/fr/projects/request/?p=p1&r=r1' },
+          }),
+        { modes: { selfService: false, assisted: true, agent: { name: 'Awa Diallo', email: 'awa@bank.example' } } },
+      ),
+    );
+    render(<App />);
+
+    expect(await screen.findByText(/Awa Diallo/)).toBeVisible();
+    // The agent sees the whole form, the questions that identify the client included.
+    await user.click(await screen.findByRole('button', { name: 'Commencer' }));
+    await user.type(await screen.findByLabelText(/^Téléphone/), '620000000');
+    await user.click(screen.getByRole('button', { name: 'Suivant' }));
+    await user.type(await screen.findByLabelText('Salaire net mensuel'), '450000');
+    await user.click(screen.getByRole('button', { name: 'Vérifier mes réponses' }));
+    await screen.findByRole('heading', { name: 'Vérifiez vos réponses' });
+    expect(localStorage.getItem('fieldkit:answers:salary-loan')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Voir mon résultat' }));
+
+    expect(await screen.findByText('Vous semblez éligible.')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Ouvrir la demande dans Studio' })).toHaveAttribute(
+      'href',
+      'https://studio.bank.example/fr/projects/request/?p=p1&r=r1',
+    );
+    expect(calls.at(-1)).toEqual({
+      url: '/api/forms/salary-loan/submissions',
+      body: {
+        answers: { phone: '620000000', income: 450000 },
+        website: '',
+        consent: false,
+        mode: 'assisted',
+        locale: 'fr',
+      },
+    });
   });
 
   it('thanks the respondent with a reference when the form has no decision', async () => {

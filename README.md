@@ -43,20 +43,23 @@ rule as a draft-07 `if`/`then` on its root's `allOf`, which Studio writes for a 
 write yourself in a file form. A field whose condition reads a field the page does not ask is
 never asked, and the answers to questions no longer asked are left out of what is sent.
 
-| Variable                                                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                         | Default                    |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| `FIELDKIT_FORMS`                                            | `[{"key":"contact","file":"/forms/contact.json","webhook":"https://…","layout":"pages"},{"key":"pret-salarie","project":"credit","decision":"pret-salarie.json"}]`; `layout` is `questions` (one per screen, the default) or `pages`; `{"catalogue":"credit"}` lists every decision Studio puts in the project's portal (DNK-103), under a key from its path; `FIELDKIT_PRODUCTS` is still read | required                   |
-| `FIELDKIT_RUNTIME_URL`                                      | The Runtime's internal URL                                                                                                                                                                                                                                                                                                                                                                      | required with a Donka form |
-| `FIELDKIT_RUNTIME_TOKEN` or `FIELDKIT_RUNTIME_TOKEN_FILE`   | The Runtime token for the Donka forms' projects; never sent to the browser                                                                                                                                                                                                                                                                                                                      | required with a Donka form |
-| `FIELDKIT_WEBHOOK_SECRET` or `FIELDKIT_WEBHOOK_SECRET_FILE` | The key webhook deliveries are signed with                                                                                                                                                                                                                                                                                                                                                      | required with a webhook    |
-| `FIELDKIT_WEBHOOK_RETRY_SECONDS`                            | The wait before each delivery attempt                                                                                                                                                                                                                                                                                                                                                           | `0,5,30,120,600`           |
-| `FIELDKIT_LISTEN`                                           | Address and port                                                                                                                                                                                                                                                                                                                                                                                | `127.0.0.1:8070`           |
-| `FIELDKIT_RATE_LIMIT`                                       | Submissions per client per minute                                                                                                                                                                                                                                                                                                                                                               | `20`                       |
-| `FIELDKIT_TRUSTED_PROXIES`                                  | Proxies whose `X-Forwarded-For` names the client, comma-separated                                                                                                                                                                                                                                                                                                                               | none                       |
-| `FIELDKIT_PORTAL`                                           | `{"headline":{"en":"…","fr":"…"},"consent":{"en":"…","fr":"…"}}`: the portal's title, and the consent an applicant accepts before starting; no consent is asked when it is unset                                                                                                                                                                                                                | none                       |
-| `FIELDKIT_PUBLIC_HOSTS`                                     | The domains the portal answers on, comma-separated (`forms.bank.example`); any other host gets a "no form here" page                                                                                                                                                                                                                                                                            | any host                   |
-| `FIELDKIT_CONTRACT_TTL_SECONDS`                             | How long a Donka contract is reused before it is read again                                                                                                                                                                                                                                                                                                                                     | `60`                       |
-| `FIELDKIT_RUNTIME_TIMEOUT_SECONDS`                          | Timeout for each Runtime call and webhook attempt                                                                                                                                                                                                                                                                                                                                               | `10`                       |
+| Variable                                                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Default                             |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `FIELDKIT_FORMS`                                            | `[{"key":"contact","file":"/forms/contact.json","webhook":"https://…","layout":"pages"},{"key":"pret-salarie","project":"credit","decision":"pret-salarie.json"}]`; `layout` is `questions` (one per screen) or `pages`, and left out follows the contract's `x-donka.form.layout`, then the mode: one question per screen for the public, pages for a branch agent (DNK-101); `{"catalogue":"credit"}` lists every decision Studio puts in the project's portal (DNK-103), under a key from its path; `FIELDKIT_PRODUCTS` is still read | required                            |
+| `FIELDKIT_RUNTIME_URL`                                      | The Runtime's internal URL                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | required with a Donka form          |
+| `FIELDKIT_RUNTIME_TOKEN` or `FIELDKIT_RUNTIME_TOKEN_FILE`   | The Runtime token for the Donka forms' projects; never sent to the browser                                                                                                                                                                                                                                                                                                                                                                                                                                                               | required with a Donka form          |
+| `FIELDKIT_STUDIO_URL`                                       | Donka Studio's address: each request a Runtime answered goes to its intake route ([Sending requests to Studio](#sending-requests-to-studio))                                                                                                                                                                                                                                                                                                                                                                                             | none                                |
+| `FIELDKIT_STUDIO_TOKEN` or `FIELDKIT_STUDIO_TOKEN_FILE`     | A decision-log token of the Runtime's environment, issued in Studio under Runtimes; never sent to the browser                                                                                                                                                                                                                                                                                                                                                                                                                            | required with `FIELDKIT_STUDIO_URL` |
+| `FIELDKIT_WEBHOOK_SECRET` or `FIELDKIT_WEBHOOK_SECRET_FILE` | The key webhook deliveries are signed with                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | required with a webhook             |
+| `FIELDKIT_WEBHOOK_RETRY_SECONDS`                            | The wait before each delivery attempt                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `0,5,30,120,600`                    |
+| `FIELDKIT_LISTEN`                                           | Address and port                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `127.0.0.1:8070`                    |
+| `FIELDKIT_RATE_LIMIT`                                       | Submissions per client per minute                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `20`                                |
+| `FIELDKIT_TRUSTED_PROXIES`                                  | Proxies whose `X-Forwarded-For` names the client, comma-separated                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | none                                |
+| `FIELDKIT_PORTAL`                                           | `{"headline":{"en":"…","fr":"…"},"consent":{"en":"…","fr":"…"}}`: the portal's title, and the consent an applicant accepts before starting; no consent is asked when it is unset                                                                                                                                                                                                                                                                                                                                                         | none                                |
+| `FIELDKIT_PUBLIC_HOSTS`                                     | The domains the portal answers on, comma-separated (`forms.bank.example`); any other host gets a "no form here" page                                                                                                                                                                                                                                                                                                                                                                                                                     | any host                            |
+| `FIELDKIT_CUSTOM_DOMAINS_TARGET`                            | Hosted Fieldkit: the name owners point their own domains at (`portals.fieldkit.example`); turns on the owners' domains (needs `FIELDKIT_DATABASE_URL`)                                                                                                                                                                                                                                                                                                                                                                                   | none                                |
+| `FIELDKIT_CONTRACT_TTL_SECONDS`                             | How long a Donka contract is reused before it is read again                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `60`                                |
+| `FIELDKIT_RUNTIME_TIMEOUT_SECONDS`                          | Timeout for each Runtime call and webhook attempt                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `10`                                |
 
 | Route                               | Purpose                                                                                                                                                                                                                   |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -131,6 +134,60 @@ stays theirs. A form from Donka Studio or another tool opens read-only. Each cha
 | `GET`, `PUT`, `DELETE /api/workspaces/{workspace}/forms/{id}` | One form's draft; `PUT { contract, key? }` saves it, `409` when the key is taken |
 | `POST /api/workspaces/{workspace}/forms/{id}/publish`         | Publishes the draft as the next version; `422` lists what is missing             |
 
+### A workspace's own domain
+
+On a hosted Fieldkit (`FIELDKIT_CUSTOM_DOMAINS_TARGET` set), a workspace's owners add the
+organisation's domain on the account page. They prove it with a DNS TXT record
+(`_fieldkit.<domain>` holding `fieldkit-verify=<token>`) and point it at the target with a CNAME.
+Once proven, the domain shows the workspace's portal: only its published forms, in its brand.
+Each step is audited. Editors do not manage domains.
+
+Fieldkit runs behind [Caddy](https://caddyserver.com) with on-demand TLS: Caddy asks
+`/api/tls/ask?domain=<domain>` before it obtains a certificate. The answer is `200` only for a
+proven domain or one in `FIELDKIT_PUBLIC_HOSTS`, so no certificate is issued for a domain nobody
+proved.
+
+```caddyfile
+{
+	on_demand_tls {
+		ask http://fieldkit:8070/api/tls/ask
+	}
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+	reverse_proxy fieldkit:8070
+}
+```
+
+Set `FIELDKIT_TRUSTED_PROXIES` to Caddy's address so Fieldkit reads the visitor's domain.
+
+| Route                                               | What it does                                             |
+| --------------------------------------------------- | -------------------------------------------------------- |
+| `GET /api/workspaces/{id}/domains`                  | The workspace's domains, each with its TXT record to add |
+| `POST /api/workspaces/{id}/domains`                 | Adds `{ domain }`; `409` when another workspace added it |
+| `POST /api/workspaces/{id}/domains/{domain}/verify` | Checks the TXT record; `422 not_proven` until it is seen |
+| `DELETE /api/workspaces/{id}/domains/{domain}`      | Removes the domain; Caddy then gets no new certificate   |
+| `GET /api/tls/ask?domain=`                          | Caddy's question: `200` for a domain Fieldkit serves     |
+
+### A workspace's brand
+
+A workspace's owners give its forms their own name, logo (SVG, PNG, WebP or JPEG up to 512 KB),
+main colour, font, corners and appearance on the account page. A preview shows the change in light
+and dark before it is saved, and refuses a colour people could not read (WCAG AA: 4.5:1 for button
+text, 3:1 against the page). Editors see it; only owners save it or go back to the installation's
+brand, and each change is audited. The workspace's forms then carry it (`/brand.css?form=<key>`);
+the portal's list keeps the installation's brand.
+
+| Route                                     | What it does                                                 |
+| ----------------------------------------- | ------------------------------------------------------------ |
+| `GET /api/workspaces/{id}/brand`          | The workspace's brand and logo, `null` while it uses none    |
+| `POST /api/workspaces/{id}/brand/preview` | The theme of a brand, for the preview; `422` with the reason |
+| `PUT /api/workspaces/{id}/brand`          | Saves `{ brand, logo }` (owners); a missing `logo` keeps it  |
+| `DELETE /api/workspaces/{id}/brand`       | Goes back to the installation's brand (owners)               |
+
 ### A form's responses
 
 Fieldkit keeps the responses to the forms built in its editor (DNK-98). A Donka form's
@@ -191,16 +248,74 @@ cap before the workbook is read, whatever sizes the archive claims.
 | `GET /api/workspaces/{workspace}/forms/{id}/xlsform` | The draft as a workbook                               |
 | `GET /api/forms/{key}/xlsform`                       | A served form as a workbook                           |
 
+### Self-service and assisted modes
+
+`FIELDKIT_MODES` lists how a Donka form may be filled: `self_service` (the default), where the
+applicant answers alone and the questions that identify a person are left out, and `assisted`,
+where a branch agent fills the whole form with the client (DNK-93). Both may be listed, separated
+by a comma.
+
+| Variable                    | Meaning                                                                      | Default        |
+| --------------------------- | ---------------------------------------------------------------------------- | -------------- |
+| `FIELDKIT_MODES`            | `self_service`, `assisted` or both                                           | `self_service` |
+| `FIELDKIT_AGENTS_WORKSPACE` | The slug of the workspace whose members are agents; required with `assisted` | none           |
+
+An agent fills pages of questions and the public one question per screen, unless the form says otherwise: its `layout` in `FIELDKIT_FORMS`, or **Questions shown** in the editor.
+
+The assisted mode needs owners' accounts (`FIELDKIT_DATABASE_URL`). An agent is a member of the
+agents' workspace who turned on the second step under **Account** (an authenticator app, with
+backup codes) and signed in with it in the current session; a session opened without it does not
+make an agent. With `self_service` left out, people who are not agents are asked to sign in. The
+agent's answers are not kept in the browser; the submission carries the agent's mode and language,
+the log names the agent, and with `FIELDKIT_STUDIO_URL` the result offers a link that opens the
+request in Studio. Serve an assisted-only Fieldkit on the bank's internal network.
+
+### Sending requests to Studio
+
+With `FIELDKIT_STUDIO_URL`, each request the Runtime answered goes to Donka Studio's intake route
+(`POST /api/v1/intake/requests`, [contract](https://github.com/youmssi/donka/blob/develop/docs/intake-route.md)):
+the answers, the release and decision, the Runtime's decision id, the reference, the consent and
+the decision's result. An administrator issues the token in Studio under **Runtimes**, as for a
+Runtime of the same environment; only `fieldkit-server` holds it.
+
+The first attempt is made while the respondent waits. When Studio cannot be reached, the respondent
+still gets the decision and the reference; the request is kept and sent again after each wait of
+`FIELDKIT_WEBHOOK_RETRY_SECONDS` after the first, with the same reference, which Studio stores once. A request
+Studio refuses for good (a revoked token, a release not published to that environment) is logged
+with Studio's code and not sent again. Requests kept in memory are lost if the server stops before
+Studio takes them; the log names their references.
+
 ### Webhooks
 
 Each submission to a form with a webhook is posted there as JSON:
-`{ form, reference, submittedAt, answers, outcome }`, with `answers` nested as the contract
-describes them and `outcome` `null` for a form without a decision. The header
+`{ form, reference, submittedAt, answers, outcome, consent }`, with `answers` nested as the contract
+describes them, `outcome` `null` for a form without a decision, and `consent` the words the
+respondent accepted and when (`{ at, text: { en, fr } }`), or `null` when `FIELDKIT_PORTAL` asks
+none. A submission without the consent the portal asks is refused (`400 consent_required`). The header
 `Fieldkit-Signature: t=<unix seconds>,v1=<hex>` carries an HMAC-SHA256 of `<t>.<body>` keyed with
 `FIELDKIT_WEBHOOK_SECRET`; recompute it and refuse a `t` older than a few minutes. A delivery that
 fails is retried after each wait of `FIELDKIT_WEBHOOK_RETRY_SECONDS`, every attempt is logged, and
 the respondent never waits for it. Deliveries under way are lost if the server stops; a form built
 in the editor keeps its responses in Fieldkit's own store.
+
+## The image
+
+For a bank, [docs/deployment.md](docs/deployment.md) shows the two network layouts: a public
+portal, and the internal network only, where agents alone fill forms.
+
+`ghcr.io/youmssi/fieldkit` holds `fieldkit-server` and the page it serves; it listens on port
+8070 and runs as a user without privileges. `edge` follows `develop`; a release publishes
+`X.Y.Z`, `X.Y` and `latest`. Each image has an SBOM and a provenance attestation, has no fixable
+high or critical finding when it is published, and a release is signed with cosign:
+
+```bash
+cosign verify --key cosign.pub --insecure-ignore-tlog ghcr.io/youmssi/fieldkit:X.Y.Z
+docker run -p 8070:8070 -v "$PWD/forms:/forms:ro" \
+  -e FIELDKIT_FORMS='[{"key":"contact","file":"/forms/contact.json"}]' ghcr.io/youmssi/fieldkit:X.Y.Z
+```
+
+Every setting is an environment variable, as described above; the image sets only
+`FIELDKIT_LISTEN=0.0.0.0:8070`.
 
 ## Development
 

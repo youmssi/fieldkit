@@ -17,6 +17,8 @@ export interface Decided {
   outcome: Outcome;
   text: Texts;
   documents: Texts[];
+  /** For an agent (the assisted mode): where the request opens in Studio; `null` while Studio is out of reach. */
+  studio?: { link: string | null };
 }
 
 /** A form without a decision: the answers were received. */
@@ -32,6 +34,27 @@ export type Submitted =
   | { kind: 'limited'; retryAfter: number }
   | { kind: 'closed' }
   | { kind: 'unavailable' };
+
+/** Who may fill a form here (DNK-93), and the agent signed in with the second step, if any. */
+export interface Modes {
+  selfService: boolean;
+  assisted: boolean;
+  agent: { name: string; email: string } | null;
+}
+
+export async function modes(): Promise<Modes> {
+  const response = await fetch('/api/modes');
+  if (!response.ok) {
+    throw new Error(`modes: ${String(response.status)}`);
+  }
+  return (await response.json()) as Modes;
+}
+
+/** What a submission says beyond the answers: the agent's mode and language (DNK-93). */
+export interface Filling {
+  assisted: boolean;
+  locale: 'en' | 'fr';
+}
 
 export async function forms(): Promise<FormSummary[]> {
   const response = await fetch('/api/forms');
@@ -53,22 +76,36 @@ export interface Served {
   closed: Texts | null;
 }
 
-export async function contract(key: string): Promise<Served> {
-  const response = await fetch(`/api/forms/${encodeURIComponent(key)}/contract`);
+export async function contract(key: string, assisted = false): Promise<Served> {
+  const response = await fetch(`/api/forms/${encodeURIComponent(key)}/contract${assisted ? '?mode=assisted' : ''}`);
   if (!response.ok) {
     throw new Error(`contract: ${String(response.status)}`);
   }
   return (await response.json()) as Served;
 }
 
-/** `website` is the hidden field only automated clients fill in. */
-export async function submit(key: string, answers: Answers, website: string): Promise<Submitted> {
+/**
+ * `website` is the hidden field only automated clients fill in; `consent` says the respondent
+ * agreed to the portal's consent before starting, which the server requires and keeps.
+ */
+export async function submit(
+  key: string,
+  answers: Answers,
+  website: string,
+  consent: boolean,
+  filling: Filling = { assisted: false, locale: 'en' },
+): Promise<Submitted> {
   let response: Response;
   try {
     response = await fetch(`/api/forms/${encodeURIComponent(key)}/submissions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ answers, website }),
+      body: JSON.stringify({
+        answers,
+        website,
+        consent,
+        ...(filling.assisted ? { mode: 'assisted', locale: filling.locale } : {}),
+      }),
     });
   } catch {
     return { kind: 'unavailable' };

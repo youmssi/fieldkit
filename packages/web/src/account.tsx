@@ -14,14 +14,17 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@donka/fieldkit-ui/components/table';
 import { useForm } from '@tanstack/react-form';
 import { createAuthClient } from 'better-auth/client';
-import { organizationClient } from 'better-auth/client/plugins';
+import { organizationClient, twoFactorClient } from 'better-auth/client/plugins';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { applyAppearance, brand, FIELDKIT, type BrandSummary } from './brand.ts';
 import { FormEditor, FormsList } from './editor.tsx';
 import { Responses } from './responses.tsx';
+import { SecondStep } from './second-step.tsx';
+import { WorkspaceBrand } from './workspace-brand.tsx';
+import { WorkspaceDomains } from './workspace-domains.tsx';
 
-export const auth = createAuthClient({ basePath: '/api/auth', plugins: [organizationClient()] });
+export const auth = createAuthClient({ basePath: '/api/auth', plugins: [organizationClient(), twoFactorClient()] });
 
 /** The roles fieldkit-server defines: owners manage the workspace, editors work on its forms. */
 export const ROLE_NAMES = ['owner', 'editor'] as const;
@@ -37,6 +40,10 @@ const WORDS = {
     loading: 'Loading…',
     off: 'Sign-in is not offered on this server.',
     signIn: 'Sign in',
+    stepCode: 'Code from your authenticator app, or a backup code',
+    stepHint: 'Your account asks for a second step.',
+    verify: 'Continue',
+    wrongCode: 'That code is not right. Codes change every 30 seconds.',
     signUp: 'Create an account',
     signOut: 'Sign out',
     name: 'Your name',
@@ -97,6 +104,10 @@ const WORDS = {
     loading: 'Chargement…',
     off: 'La connexion n’est pas proposée sur ce serveur.',
     signIn: 'Se connecter',
+    stepCode: 'Code de votre application d’authentification, ou un code de secours',
+    stepHint: 'Votre compte demande une seconde étape.',
+    verify: 'Continuer',
+    wrongCode: 'Ce code n’est pas le bon. Les codes changent toutes les 30 secondes.',
     signUp: 'Créer un compte',
     signOut: 'Se déconnecter',
     name: 'Votre nom',
@@ -167,9 +178,10 @@ export type AccountRoute =
   | { kind: 'responses'; workspace: string; id: string };
 
 /** Where to go after signing in: only a page of this area, never another site. */
+/** Where to go after signing in: a page of the account, the portal, or a form's page (an agent's, DNK-93). */
 function nextOf(search: URLSearchParams): string {
   const next = search.get('next') ?? '/account';
-  return /^\/account(\/[A-Za-z0-9_/-]*)?$/.test(next) ? next : '/account';
+  return /^\/account(\/[A-Za-z0-9_/-]*)?$/.test(next) || /^\/(f\/[A-Za-z0-9_-]+)?$/.test(next) ? next : '/account';
 }
 
 export function accountRouteOf(path: string, query: string): AccountRoute {
@@ -241,7 +253,7 @@ function go(path: string): void {
 }
 
 interface Session {
-  user: { id: string; name: string; email: string };
+  user: { id: string; name: string; email: string; twoFactorEnabled?: boolean | null };
 }
 
 export function Account() {
@@ -417,17 +429,24 @@ const password =
 
 function SignIn({ words, next, oidc }: { words: Words; next: string; oidc: string | null }) {
   const [error, setError] = useState<string | null>(null);
+  const [step, setStep] = useState(false);
   const form = useForm({
     defaultValues: { email: '', password: '' },
     onSubmit: async ({ value }) => {
-      const { error: refused } = await auth.signIn.email({ email: value.email.trim(), password: value.password });
+      const { data, error: refused } = await auth.signIn.email({ email: value.email.trim(), password: value.password });
       if (refused) {
         setError(problem(refused, words));
+      } else if ('twoFactorRedirect' in data) {
+        setError(null);
+        setStep(true);
       } else {
         go(next);
       }
     },
   });
+  if (step) {
+    return <SecondStepCode words={words} next={next} />;
+  }
   return (
     <section className="flex flex-col gap-6">
       <h1 className="text-2xl font-semibold">{words.signIn}</h1>
@@ -485,6 +504,59 @@ function SignIn({ words, next, oidc }: { words: Words; next: string; oidc: strin
           </a>
         </p>
       </div>
+    </section>
+  );
+}
+
+/** The second sign-in step: a code from the authenticator app, or one of the backup codes. */
+function SecondStepCode({ words, next }: { words: Words; next: string }) {
+  const [code, setCode] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <section className="flex flex-col gap-6">
+      <h1 className="text-2xl font-semibold">{words.signIn}</h1>
+      <p className="text-sm text-muted-foreground">{words.stepHint}</p>
+      {error ? <Notice tone="alert">{error}</Notice> : null}
+      <form
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          const value = code.trim();
+          setBusy(true);
+          // An app's code is six digits; a backup code is longer.
+          void (
+            /^\d{6}$/.test(value)
+              ? auth.twoFactor.verifyTotp({ code: value })
+              : auth.twoFactor.verifyBackupCode({ code: value })
+          ).then(({ error: refused }) => {
+            setBusy(false);
+            if (refused) {
+              setError(words.wrongCode);
+            } else {
+              go(next);
+            }
+          });
+        }}
+      >
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="sign-in-code">{words.stepCode}</FieldLabel>
+            <Input
+              id="sign-in-code"
+              autoComplete="one-time-code"
+              autoFocus
+              value={code}
+              onChange={(event) => {
+                setCode(event.target.value);
+              }}
+            />
+          </Field>
+          <Button type="submit" disabled={busy || code.trim() === ''}>
+            {words.verify}
+          </Button>
+        </FieldGroup>
+      </form>
     </section>
   );
 }
@@ -799,6 +871,12 @@ function Home({ words, session, locale }: { words: Words; session: Session; loca
       {notice ? <Notice tone={notice.tone}>{notice.text}</Notice> : null}
 
       <FormsList workspace={workspace.id} locale={locale} />
+
+      <WorkspaceBrand workspace={workspace.id} name={workspace.name} locale={locale} />
+
+      <WorkspaceDomains workspace={workspace.id} locale={locale} />
+
+      <SecondStep enabled={session.user.twoFactorEnabled === true} locale={locale} />
 
       <div className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold">{words.members}</h2>
