@@ -18,6 +18,8 @@ import {
   decisionsIn,
   keyOf,
   limiter,
+  MIN_POSTGRES_MAJOR,
+  postgresMajor,
   publicAddress,
   loadConfig,
   referenceCode,
@@ -1172,5 +1174,14 @@ describe('how a form is shown (DNK-101)', () => {
     assert.equal(await layoutFor(null, 'pages'), 'pages');
     assert.equal(await layoutFor(null, 'carousel'), 'questions');
     assert.equal(await layoutFor('questions', 'pages'), 'questions');
+  });
+});
+
+describe('PostgreSQL version (DNK-104)', () => {
+  it('reads the major version from server_version_num', () => {
+    assert.equal(postgresMajor('180001'), 18);
+    assert.equal(postgresMajor('190000'), 19);
+    assert.equal(postgresMajor('160010'), 16);
+    assert.equal(MIN_POSTGRES_MAJOR, 18);
   });
 });
