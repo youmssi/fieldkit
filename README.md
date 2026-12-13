@@ -99,7 +99,7 @@ sign in. Without `FIELDKIT_DATABASE_URL` the server serves forms as before and o
 
 | Variable                                                            | Meaning                                                                                               |
 | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `FIELDKIT_DATABASE_URL` or `_FILE`                                  | `postgres://…`; the tables are created or brought up to date when the server starts                   |
+| `FIELDKIT_DATABASE_URL` or `_FILE`                                  | `postgres://…` to PostgreSQL 18 or later; the tables are created or brought up to date at start       |
 | `FIELDKIT_AUTH_SECRET` or `_FILE`                                   | At least 32 random characters; session cookies are signed with it                                     |
 | `FIELDKIT_PUBLIC_URL`                                               | The address owners open, e.g. `https://forms.bank.example`; links in emails use it                    |
 | `FIELDKIT_SMTP_URL` or `_FILE`, `FIELDKIT_MAIL_FROM`                | The mail server (`smtp://` or `smtps://`) and sender of password resets and invitations               |
