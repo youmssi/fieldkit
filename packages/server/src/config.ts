@@ -121,6 +121,11 @@ export interface Config {
    * internal network only, self-service is off.
    */
   modes: { selfService: boolean; assisted: { workspace: string } | null };
+  /**
+   * The pages say the service runs on a free plan that sleeps when idle, so the first answer can
+   * be slow (the public demo). Off unless asked for: an organisation's own Fieldkit never says it.
+   */
+  freePlan: boolean;
 }
 
 export interface AccountsConfig {
@@ -476,6 +481,17 @@ function customDomains(env: Env, accounts: AccountsConfig | null): Config['custo
   return { target };
 }
 
+function flag(env: Env, name: string): boolean {
+  const raw = (env[name] ?? '').trim().toLowerCase();
+  if (raw === '' || raw === 'false') {
+    return false;
+  }
+  if (raw === 'true') {
+    return true;
+  }
+  throw new ConfigError(`${name}: true or false, got ${JSON.stringify(env[name])}`);
+}
+
 function delays(env: Env): number[] {
   const raw = env.FIELDKIT_WEBHOOK_RETRY_SECONDS ?? '0,5,30,120,600';
   const values = raw.split(',').map((part) => Number(part.trim()));
@@ -548,6 +564,7 @@ export function loadConfig(env: Env): Config {
     customDomains: customDomains(env, owners),
     accounts: owners,
     modes: modes(env, owners),
+    freePlan: flag(env, 'FIELDKIT_FREE_PLAN'),
   };
 }
 

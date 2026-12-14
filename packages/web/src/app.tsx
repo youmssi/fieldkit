@@ -23,7 +23,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { contract, forms, modes, submit, type Decided, type FormSummary, type Modes } from './api.ts';
 import { sections } from './catalogue.ts';
-import { applyAppearance, brand, FIELDKIT, pointBrandCss, type BrandSummary } from './brand.ts';
+import { applyAppearance, brand, FIELDKIT, FREE_PLAN, pointBrandCss, type BrandSummary } from './brand.ts';
 import { embedded, pathOf, reportHeight, routeOf, type Route } from './route.ts';
 
 const WORDS = {
@@ -352,6 +352,11 @@ export function App() {
           {words.language}
         </Button>
       </header>
+      {identity.freePlan ? (
+        <Alert role="status">
+          <AlertDescription>{FREE_PLAN[locale]}</AlertDescription>
+        </Alert>
+      ) : null}
 
       {/* Hidden from people and assistive technology; only automated clients fill it in. */}
       <div aria-hidden="true" className="absolute -left-[9999px] h-px w-px overflow-hidden">
