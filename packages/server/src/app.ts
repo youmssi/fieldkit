@@ -822,6 +822,7 @@ export function app({
       appearance: brand.appearance,
       headline: config.portal.headline,
       consent: config.portal.consent,
+      freePlan: config.freePlan,
     });
   });
   server.get('/brand.css', async (context) => {

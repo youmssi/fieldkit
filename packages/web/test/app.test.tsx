@@ -245,6 +245,13 @@ describe('App', () => {
     );
   });
 
+  it('says the first answer may be slow when the service runs on a free plan', async () => {
+    serve(server(() => Response.json({ reference: 'FK-1' }), { brand: { name: 'Démo', freePlan: true } }));
+    render(<App />);
+
+    expect(await screen.findByText(/offre gratuite qui se met en veille/)).toBeVisible();
+  });
+
   it('says what is asked, asks for consent before the questions, and lets an answer be changed', async () => {
     const user = userEvent.setup();
     serve(

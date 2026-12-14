@@ -37,6 +37,7 @@ const base: Config = {
   runtime: null,
   studio: null,
   modes: { selfService: true, assisted: null },
+  freePlan: false,
   catalogues: [],
   forms: [],
   webhookSecret: null,
@@ -743,6 +744,7 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
       appearance: 'light',
       headline: null,
       consent: null,
+      freePlan: false,
     });
     assert.match(
       await (await server.request('/brand.css?form=adherer')).text(),

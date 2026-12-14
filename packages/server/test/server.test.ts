@@ -82,6 +82,7 @@ const config: Config = {
   runtime: { url: 'http://runtime.internal', token: 'dnk_rt_secret' },
   studio: null,
   modes: { selfService: true, assisted: null },
+  freePlan: false,
   catalogues: [],
   forms: [
     {
@@ -538,11 +539,17 @@ describe('the brand', () => {
       appearance: 'device',
       headline: null,
       consent: null,
+      freePlan: false,
     });
     const css = await instance.request('/brand.css');
     assert.equal(css.headers.get('content-type'), 'text/css; charset=utf-8');
     assert.equal(await css.text(), '');
     assert.equal((await instance.request('/brand/logo')).status, 404);
+  });
+
+  it('tells the page when the service runs on a free plan', async () => {
+    const { instance } = server(() => decided('approve'), { freePlan: true });
+    assert.equal(((await (await instance.request('/api/brand')).json()) as { freePlan: boolean }).freePlan, true);
   });
 
   it("turns an organisation's brand into theme variables, readable in light and dark", async () => {
@@ -1129,6 +1136,14 @@ describe('the portal on its own domain (DNK-99)', () => {
         loadConfig({ FIELDKIT_FORMS: `[{"key":"contact","file":"${contactFile()}","embed":["http://x.example"]}]` }),
       /\.embed: a list of https origins/,
     );
+  });
+
+  it('says the service runs on a free plan only when asked to', () => {
+    const base = { FIELDKIT_FORMS: '[{"key":"contact","file":"' + contactFile() + '"}]' };
+    assert.equal(loadConfig(base).freePlan, false);
+    assert.equal(loadConfig({ ...base, FIELDKIT_FREE_PLAN: 'false' }).freePlan, false);
+    assert.equal(loadConfig({ ...base, FIELDKIT_FREE_PLAN: 'true' }).freePlan, true);
+    assert.throws(() => loadConfig({ ...base, FIELDKIT_FREE_PLAN: 'yes' }), /FIELDKIT_FREE_PLAN: true or false/);
   });
 });
 
