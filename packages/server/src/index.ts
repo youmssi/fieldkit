@@ -1,4 +1,4 @@
-export { accounts, ROLES, smtpMailer } from './accounts.ts';
+export { accounts, MIN_POSTGRES_MAJOR, postgresMajor, ROLES, smtpMailer } from './accounts.ts';
 export type { Accounts, Mail, Mailer } from './accounts.ts';
 export { app, keyOf } from './app.ts';
 export type { Dependencies, Log } from './app.ts';

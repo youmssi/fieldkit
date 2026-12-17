@@ -250,12 +250,30 @@ function workspaceOf(body: Json, reply: Json): string | null {
 
 export type Accounts = Awaited<ReturnType<typeof accounts>>;
 
+/** The oldest PostgreSQL major version Fieldkit runs on (DNK-104). */
+export const MIN_POSTGRES_MAJOR = 18;
+
+/** The major version in PostgreSQL's `server_version_num`: 180001 is 18.1. */
+export function postgresMajor(versionNum: string): number {
+  return Math.floor(Number(versionNum) / 10_000);
+}
+
+/** Refuses a PostgreSQL older than the one Fieldkit supports, naming both versions. */
+async function checkVersion(pool: pg.Pool): Promise<void> {
+  const { rows } = await pool.query<{ server_version_num: string }>('show server_version_num');
+  const major = postgresMajor(rows[0]?.server_version_num ?? '0');
+  if (major < MIN_POSTGRES_MAJOR) {
+    throw new Error(`PostgreSQL ${major} is not supported: Fieldkit needs PostgreSQL ${MIN_POSTGRES_MAJOR} or later`);
+  }
+}
+
 /**
  * Connects to PostgreSQL, brings its tables up to date and returns the request handler for
  * `/api/auth/*`. `client` is the address fieldkit-server worked out for the request.
  */
 export async function accounts(config: AccountsConfig, mailer: Mailer, log: AccountsLog) {
   const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10 });
+  await checkVersion(pool);
   const settings = options(config, pool, mailer, log);
   const { runMigrations } = await getMigrations(settings);
   await runMigrations();

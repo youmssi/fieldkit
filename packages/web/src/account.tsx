@@ -17,7 +17,7 @@ import { createAuthClient } from 'better-auth/client';
 import { organizationClient, twoFactorClient } from 'better-auth/client/plugins';
 import { useEffect, useState, type ReactNode } from 'react';
 
-import { applyAppearance, brand, FIELDKIT, type BrandSummary } from './brand.ts';
+import { applyAppearance, brand, FIELDKIT, FREE_PLAN, type BrandSummary } from './brand.ts';
 import { FormEditor, FormsList } from './editor.tsx';
 import { Responses } from './responses.tsx';
 import { SecondStep } from './second-step.tsx';
@@ -355,6 +355,11 @@ export function Account() {
           </Button>
         </div>
       </header>
+      {identity.freePlan ? (
+        <Alert role="status">
+          <AlertDescription>{FREE_PLAN[locale]}</AlertDescription>
+        </Alert>
+      ) : null}
       {body}
     </main>
   );

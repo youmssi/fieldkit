@@ -1,5 +1,5 @@
 /** The organisation's brand as the page uses it: name, logo, and light, dark or the device's choice. */
-import type { Texts } from '@donka/fieldkit-core';
+import type { Locale, Texts } from '@donka/fieldkit-core';
 
 export interface BrandSummary {
   name: Texts;
@@ -9,7 +9,15 @@ export interface BrandSummary {
   headline: Texts | null;
   /** What a respondent agrees to before the questions; `null` asks for nothing. */
   consent: Texts | null;
+  /** The service runs on a free plan that sleeps when idle (the public demo). */
+  freePlan: boolean;
 }
+
+/** What the pages say on a free plan, so a slow first answer is not taken for a fault. */
+export const FREE_PLAN: Record<Locale, string> = {
+  en: 'This demo runs on a free plan that sleeps when nobody uses it: the first answer can take up to a minute.',
+  fr: "Cette démo tourne sur une offre gratuite qui se met en veille quand personne ne l'utilise : la première réponse peut prendre jusqu'à une minute.",
+};
 
 export const FIELDKIT: BrandSummary = {
   name: { en: 'Fieldkit', fr: 'Fieldkit' },
@@ -17,6 +25,7 @@ export const FIELDKIT: BrandSummary = {
   appearance: 'device',
   headline: null,
   consent: null,
+  freePlan: false,
 };
 
 /** The query naming the form whose workspace's brand to use; empty for the portal's own. */

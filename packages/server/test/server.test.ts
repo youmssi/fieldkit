@@ -18,6 +18,8 @@ import {
   decisionsIn,
   keyOf,
   limiter,
+  MIN_POSTGRES_MAJOR,
+  postgresMajor,
   publicAddress,
   loadConfig,
   referenceCode,
@@ -80,6 +82,7 @@ const config: Config = {
   runtime: { url: 'http://runtime.internal', token: 'dnk_rt_secret' },
   studio: null,
   modes: { selfService: true, assisted: null },
+  freePlan: false,
   catalogues: [],
   forms: [
     {
@@ -536,11 +539,17 @@ describe('the brand', () => {
       appearance: 'device',
       headline: null,
       consent: null,
+      freePlan: false,
     });
     const css = await instance.request('/brand.css');
     assert.equal(css.headers.get('content-type'), 'text/css; charset=utf-8');
     assert.equal(await css.text(), '');
     assert.equal((await instance.request('/brand/logo')).status, 404);
+  });
+
+  it('tells the page when the service runs on a free plan', async () => {
+    const { instance } = server(() => decided('approve'), { freePlan: true });
+    assert.equal(((await (await instance.request('/api/brand')).json()) as { freePlan: boolean }).freePlan, true);
   });
 
   it("turns an organisation's brand into theme variables, readable in light and dark", async () => {
@@ -1128,6 +1137,14 @@ describe('the portal on its own domain (DNK-99)', () => {
       /\.embed: a list of https origins/,
     );
   });
+
+  it('says the service runs on a free plan only when asked to', () => {
+    const base = { FIELDKIT_FORMS: '[{"key":"contact","file":"' + contactFile() + '"}]' };
+    assert.equal(loadConfig(base).freePlan, false);
+    assert.equal(loadConfig({ ...base, FIELDKIT_FREE_PLAN: 'false' }).freePlan, false);
+    assert.equal(loadConfig({ ...base, FIELDKIT_FREE_PLAN: 'true' }).freePlan, true);
+    assert.throws(() => loadConfig({ ...base, FIELDKIT_FREE_PLAN: 'yes' }), /FIELDKIT_FREE_PLAN: true or false/);
+  });
 });
 
 function contactFile(): string {
@@ -1172,5 +1189,14 @@ describe('how a form is shown (DNK-101)', () => {
     assert.equal(await layoutFor(null, 'pages'), 'pages');
     assert.equal(await layoutFor(null, 'carousel'), 'questions');
     assert.equal(await layoutFor('questions', 'pages'), 'questions');
+  });
+});
+
+describe('PostgreSQL version (DNK-104)', () => {
+  it('reads the major version from server_version_num', () => {
+    assert.equal(postgresMajor('180001'), 18);
+    assert.equal(postgresMajor('190000'), 19);
+    assert.equal(postgresMajor('160010'), 16);
+    assert.equal(MIN_POSTGRES_MAJOR, 18);
   });
 });
