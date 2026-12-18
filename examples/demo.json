@@ -1,0 +1,85 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["situation", "pret"],
+  "x-donka": {
+    "form": {
+      "title": { "en": "Salary loan: check your eligibility", "fr": "Prêt salarié : vérifiez votre éligibilité" },
+      "ending": {
+        "title": { "en": "Thank you", "fr": "Merci" },
+        "text": {
+          "en": "This is a demonstration with fictional answers: nothing is kept and no advisor will call.",
+          "fr": "Ceci est une démonstration sur des réponses fictives : rien n’est conservé et aucun conseiller ne vous appellera."
+        }
+      }
+    }
+  },
+  "properties": {
+    "situation": {
+      "type": "object",
+      "required": ["employer", "seniority", "income"],
+      "x-donka": { "label": { "en": "Your situation", "fr": "Votre situation" } },
+      "properties": {
+        "employer": {
+          "type": "string",
+          "enum": ["public", "private", "ngo"],
+          "x-donka": {
+            "label": { "en": "Who employs you?", "fr": "Qui est votre employeur ?" },
+            "options": {
+              "public": { "en": "Public sector", "fr": "Secteur public" },
+              "private": { "en": "Private company", "fr": "Entreprise privée" },
+              "ngo": { "en": "International organisation or NGO", "fr": "Organisation internationale ou ONG" }
+            }
+          }
+        },
+        "seniority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 600,
+          "x-donka": {
+            "label": { "en": "Months with this employer", "fr": "Ancienneté chez cet employeur, en mois" }
+          }
+        },
+        "income": {
+          "type": "number",
+          "minimum": 0,
+          "x-donka": {
+            "label": { "en": "Net monthly salary (GNF)", "fr": "Salaire mensuel net (GNF)" },
+            "help": { "en": "A fictional amount is fine.", "fr": "Un montant fictif convient." }
+          }
+        }
+      }
+    },
+    "pret": {
+      "type": "object",
+      "required": ["amount", "duration", "purpose"],
+      "x-donka": { "label": { "en": "Your loan", "fr": "Votre prêt" } },
+      "properties": {
+        "amount": {
+          "type": "number",
+          "minimum": 1,
+          "x-donka": { "label": { "en": "Amount requested (GNF)", "fr": "Montant demandé (GNF)" } }
+        },
+        "duration": {
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 60,
+          "x-donka": { "label": { "en": "Duration in months", "fr": "Durée en mois" } }
+        },
+        "purpose": {
+          "type": "string",
+          "enum": ["home", "equipment", "education", "other"],
+          "x-donka": {
+            "label": { "en": "What is it for?", "fr": "Pour quel projet ?" },
+            "options": {
+              "home": { "en": "Housing", "fr": "Logement" },
+              "equipment": { "en": "Equipment", "fr": "Équipement" },
+              "education": { "en": "Education", "fr": "Études" },
+              "other": { "en": "Something else", "fr": "Autre" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

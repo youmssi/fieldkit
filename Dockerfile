@@ -26,6 +26,8 @@ RUN pnpm install --frozen-lockfile --prod --filter @donka/fieldkit-server...
 COPY packages/core/src packages/core/src
 COPY packages/server/src packages/server/src
 COPY --from=build /app/packages/web/dist packages/web/dist
+# A demonstration form, so the image starts on its own (FIELDKIT_FORMS with /app/examples/demo.json).
+COPY examples examples
 
 FROM gcr.io/distroless/nodejs22-debian13:nonroot
 WORKDIR /app
