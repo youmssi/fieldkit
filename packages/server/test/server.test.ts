@@ -1200,3 +1200,23 @@ describe('PostgreSQL version (DNK-104)', () => {
     assert.equal(MIN_POSTGRES_MAJOR, 18);
   });
 });
+
+describe('the demonstration form in the image', () => {
+  it('starts Fieldkit on its own, every question drawn', () => {
+    const file = new URL('../../../examples/demo.json', import.meta.url).pathname;
+    const loaded = loadConfig({ FIELDKIT_FORMS: JSON.stringify([{ key: 'demo', file }]) });
+    assert.equal(loaded.runtime, null);
+    assert.equal(loaded.accounts, null);
+    const source = loaded.forms[0]?.source;
+    if (source?.kind !== 'file') {
+      assert.fail('the demonstration form is read from its file');
+    }
+    const form = readContract(source.contract);
+    assert.deepEqual(form.unsupported, []);
+    assert.deepEqual(
+      form.steps.map((step) => step.fields.length),
+      [3, 3],
+    );
+    assert.ok(form.fields.every((field) => !field.identifier && field.label.fr !== '' && field.label.en !== ''));
+  });
+});
