@@ -56,6 +56,11 @@ export interface Portal {
   headline: Texts | null;
   /** Shown on each form's page with a box to tick before the questions; `null` asks for none. */
   consent: Texts | null;
+  /**
+   * The consent an applicant ticks to leave a phone number for a call back after the result
+   * (DNK-80); `null` offers no call back. Offered only on Donka forms whose requests go to Studio.
+   */
+  callback: Texts | null;
 }
 
 /**
@@ -434,7 +439,7 @@ function logo(env: Env): Config['logo'] {
 function portal(env: Env): Portal {
   const raw = env.FIELDKIT_PORTAL;
   if (!raw) {
-    return { headline: null, consent: null };
+    return { headline: null, consent: null, callback: null };
   }
   let parsed: unknown;
   try {
@@ -448,6 +453,7 @@ function portal(env: Env): Portal {
   return {
     headline: parsed.headline === undefined ? null : texts(parsed.headline, 'FIELDKIT_PORTAL.headline'),
     consent: parsed.consent === undefined ? null : texts(parsed.consent, 'FIELDKIT_PORTAL.consent'),
+    callback: parsed.callback === undefined ? null : texts(parsed.callback, 'FIELDKIT_PORTAL.callback'),
   };
 }
 

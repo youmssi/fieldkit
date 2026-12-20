@@ -68,3 +68,13 @@ export function referenceCode(): string {
   }
   return `FK-${code}`;
 }
+
+/**
+ * Whether `phone` reads as a phone number, as Studio checks it (DNK-80): 6 to 15 digits, an
+ * optional leading `+`, and spaces, dots, dashes or brackets between them.
+ */
+export function isPhone(phone: string): boolean {
+  const rest = phone.trim().replace(/^\+/, '');
+  const digits = rest.replace(/\D/g, '').length;
+  return digits >= 6 && digits <= 15 && /^[\d .()-]+$/.test(rest);
+}

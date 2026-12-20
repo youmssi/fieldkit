@@ -14,7 +14,7 @@ export type {
   Portal,
   Texts,
 } from './config.ts';
-export { clientAddress, limiter, referenceCode } from './limits.ts';
+export { clientAddress, isPhone, limiter, referenceCode } from './limits.ts';
 export { contractIn, decisionsIn, runtime, RuntimeRefused, RuntimeUnavailable } from './runtime.ts';
 export type { Evaluation, Fetch, Runtime, RuntimeSettings } from './runtime.ts';
 export { studio } from './studio.ts';

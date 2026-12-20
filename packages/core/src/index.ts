@@ -26,8 +26,8 @@ export type {
 } from './contract.ts';
 export { asked, check, checkField, checkStep, toRequest } from './answers.ts';
 export type { Answer, Answers, Problem } from './answers.ts';
-export { NEUTRAL, OUTCOMES, present, presentation } from './result.ts';
-export type { Outcome, Presentation, Result } from './result.ts';
+export { NEUTRAL, NON_BINDING, OUTCOMES, present, presentation } from './result.ts';
+export type { Cost, Outcome, Presentation, Result, Shown } from './result.ts';
 export { contractOf, draftOf, KEY, keyFor, newDraft, newQuestion, problemsOf, QUESTION_KINDS } from './editor.ts';
 export type { Choice, Draft, Page, Question, QuestionKind } from './editor.ts';
 export {

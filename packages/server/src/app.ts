@@ -28,7 +28,7 @@ import { bodyLimit } from 'hono/body-limit';
 import type { Accounts, Agent } from './accounts.ts';
 import { BrandError, brandCss, PREVIEW, readBrand, readLogo, type Brand } from './brand.ts';
 import type { Config, FormSetting } from './config.ts';
-import { clientAddress, limiter, referenceCode } from './limits.ts';
+import { clientAddress, isPhone, limiter, referenceCode } from './limits.ts';
 import { checkContract } from './contract-check.ts';
 import { servePage } from './page.ts';
 import { EMBED_SCRIPT, NOT_FOUND_PAGE, publicAddress, qrSvg } from './portal.ts';
@@ -822,6 +822,7 @@ export function app({
       appearance: brand.appearance,
       headline: config.portal.headline,
       consent: config.portal.consent,
+      callback: config.portal.callback,
       freePlan: config.freePlan,
     });
   });
@@ -1052,6 +1053,9 @@ export function app({
             // The agent opens the request in Studio; an applicant is never shown Studio.
             if (agent !== null) {
               reply.studio = receipt === null ? { link: null } : { link: receipt.link };
+            } else if (config.portal.callback !== null) {
+              // The applicant may leave a number for a call back, with its own consent (DNK-80).
+              reply.callback = config.portal.callback;
             }
           }
           log.info('submission decided', {
@@ -1096,6 +1100,61 @@ export function app({
         });
       }
       return context.json(reply);
+    },
+  );
+
+  // A phone number for a call back, left after the result with its own consent (DNK-80). It goes
+  // to Studio with the request's reference and is neither kept nor logged here.
+  server.post(
+    '/api/forms/:key/submissions/:reference/callback',
+    bodyLimit({ maxSize: 1024, onError: (context) => context.json({ error: 'too_large' }, 413) }),
+    async (context) => {
+      const words = config.portal.callback;
+      const setting = await find(context.req.param('key'), context.get('portal'));
+      if (words === null || studio === null || !setting || setting.source.kind !== 'donka') {
+        return context.json({ error: 'not_found' }, 404);
+      }
+      const wait = budget.take(
+        clientAddress(remote(context), context.req.header('x-forwarded-for'), config.trustedProxies),
+      );
+      if (wait > 0) {
+        context.header('Retry-After', String(wait));
+        return context.json({ error: 'rate_limited', retryAfter: wait }, 429);
+      }
+      let body: unknown;
+      try {
+        body = await context.req.json();
+      } catch {
+        return context.json({ error: 'invalid' }, 400);
+      }
+      if (!isObject(body) || (typeof body.website === 'string' && body.website !== '')) {
+        return context.json({ error: 'invalid' }, 400);
+      }
+      if (body.consent !== true) {
+        return context.json({ error: 'consent_required' }, 400);
+      }
+      const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+      if (!isPhone(phone)) {
+        return context.json({ error: 'invalid_phone' }, 400);
+      }
+      const reference = context.req.param('reference');
+      const outcome = await studio.callback({
+        reference,
+        phone,
+        consent: { at: new Date().toISOString(), text: words },
+      });
+      switch (outcome) {
+        case 'kept':
+          return context.json({ kept: true });
+        case 'invalid':
+          return context.json({ error: 'invalid_phone' }, 400);
+        case 'not_found':
+          return context.json({ error: 'not_found' }, 404);
+        case 'taken':
+          return context.json({ error: 'taken' }, 409);
+        default:
+          return context.json({ error: 'unavailable' }, 503);
+      }
     },
   );
 
