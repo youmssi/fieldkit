@@ -1,5 +1,10 @@
 # Fieldkit by Donka
 
+[![CI](https://img.shields.io/github/actions/workflow/status/youmssi/fieldkit/ci.yml?branch=develop&label=CI)](https://github.com/youmssi/fieldkit/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/youmssi/fieldkit)](https://github.com/youmssi/fieldkit/releases)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-1d4f91)](LICENSE)
+[![Part of Donka](https://img.shields.io/badge/part%20of-Donka-1d4f91)](https://github.com/youmssi/donka)
+
 Step-by-step forms for anyone, in the spirit of Tally, with or without Donka. A form is a draft-07
 JSON Schema with `x-donka` hints (labels and help in English and French, choices, pages, result
 wording). It comes from one source:
@@ -12,9 +17,25 @@ wording). It comes from one source:
 
 Each submission gets a reference code. A Donka form is decided by the Runtime; any form can also
 send each submission to a **webhook**, signed. Form owners sign in to workspaces they share with
-colleagues; a visual editor and a responses table come next (DNK-97, DNK-98). The design is
+colleagues, build forms in a visual editor, read and export the responses, and give their portal
+their own domain and brand; a form moves to and from XLSForm. The design is
 [ADR-009](https://github.com/youmssi/donka/blob/develop/docs/adr/009-fieldkit-web-from-the-release-contract.md)
 and [ADR-010](https://github.com/youmssi/donka/blob/develop/docs/adr/010-fieldkit-stands-alone.md).
+
+## Quick start
+
+The image carries a demonstration form, so Fieldkit starts on its own:
+
+```bash
+docker run -p 8070:8070 \
+  -e FIELDKIT_FORMS='[{"key":"demo","file":"/app/examples/demo.json"}]' ghcr.io/youmssi/fieldkit:latest
+```
+
+Open http://localhost:8070. To see Fieldkit connected to Donka Studio and the Runtime, with a
+form drawn from a release, run the whole of Donka on your machine in two commands:
+[Donka on your machine](https://github.com/youmssi/donka/blob/develop/docs/local.md). A bank's
+deployment is in [docs/deployment.md](docs/deployment.md); security reports follow
+[SECURITY.md](SECURITY.md).
 
 ## Packages
 
