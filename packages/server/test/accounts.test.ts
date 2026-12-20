@@ -966,7 +966,9 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
     assert.deepEqual((await visitor.call('/api/modes')).json, { selfService: false, assisted: true, agent: null });
     assert.equal((await visitor.call('/api/forms/salary/contract')).status, 403);
     const anonymous = await visitor.call('/api/forms/salary/submissions', { answers: { income: 1 } });
-    assert.deepEqual(anonymous, { status: 403, json: { error: 'self_service_off' } });
+    assert.equal(anonymous.status, 403);
+    assert.equal(anonymous.json.error, 'self_service_off');
+    assert.equal(anonymous.json.code, 'SELF_SERVICE_OFF');
 
     const awa = new Browser(branch, '203.0.113.121');
     await awa.call('/api/auth/sign-up/email', {
@@ -978,7 +980,8 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
     // A member without the second step is not an agent yet.
     assert.equal((await awa.call('/api/modes')).json.agent, null);
     const refused = await awa.call('/api/forms/salary/submissions', { mode: 'assisted', answers: { income: 1 } });
-    assert.deepEqual(refused, { status: 401, json: { error: 'agent_required' } });
+    assert.equal(refused.status, 401);
+    assert.equal(refused.json.error, 'agent_required');
 
     // She turns the second step on with her authenticator app, then signs in again with it.
     const enabled = await awa.call('/api/auth/two-factor/enable', { password: 'a long enough password' });

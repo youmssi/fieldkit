@@ -98,6 +98,8 @@ never asked, and the answers to questions no longer asked are left out of what i
 | Route                               | Purpose                                                                                                                                                                                                                   |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/health`                   | Liveness                                                                                                                                                                                                                  |
+| `GET /health`, `GET /ready`         | Liveness, and readiness (the database, when accounts are on), as every Donka service answers them                                                                                                                         |
+| `GET /version`                      | `{"service": "fieldkit", "version": …}`                                                                                                                                                                                   |
 | `GET /api/forms`                    | The forms, with their title                                                                                                                                                                                               |
 | `GET /api/forms/{key}/contract`     | `{ contract, selfService, decides }`: the form's contract, whether its page leaves out identifying fields, and whether a decision answers it                                                                              |
 | `GET /api/forms/{key}/qr.svg`       | A QR code of the form's direct link, `https://<portal>/f/{key}`                                                                                                                                                           |
@@ -331,6 +333,12 @@ none. A submission without the consent the portal asks is refused (`400 consent_
 fails is retried after each wait of `FIELDKIT_WEBHOOK_RETRY_SECONDS`, every attempt is logged, and
 the respondent never waits for it. Deliveries under way are lost if the server stops; a form built
 in the editor keeps its responses in Fieldkit's own store.
+
+Every answer carries an `X-Request-Id` header: the caller's when it is letters, digits, `-` and `_`
+(64 at most), a new one otherwise. fieldkit-server passes it to the Runtime and to Studio, writes
+it in a JSON log line per request (method, route, status, duration), and adds it to error bodies,
+which keep `error` and also carry `code`, `message` and `requestId`. This follows the service
+standard Studio, the Runtime and the CLI share.
 
 ## The image
 

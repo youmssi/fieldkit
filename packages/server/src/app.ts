@@ -24,6 +24,7 @@ import dns from 'node:dns/promises';
 
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import { routePath } from 'hono/route';
 
 import type { Accounts, Agent } from './accounts.ts';
 import { BrandError, brandCss, PREVIEW, readBrand, readLogo, type Brand } from './brand.ts';
@@ -32,6 +33,7 @@ import { clientAddress, isPhone, limiter, referenceCode } from './limits.ts';
 import { checkContract } from './contract-check.ts';
 import { servePage } from './page.ts';
 import { EMBED_SCRIPT, NOT_FOUND_PAGE, publicAddress, qrSvg } from './portal.ts';
+import { referenceOf, REQUEST_ID, standardError, withReference } from './request-id.ts';
 import { RuntimeRefused, RuntimeUnavailable, type Runtime } from './runtime.ts';
 import { responsesCsv } from './csv.ts';
 import {
@@ -125,8 +127,39 @@ export function app({
   resolveTxt = (name) => dns.resolveTxt(name),
 }: Dependencies) {
   // `portal`: the workspace whose own domain the request names, or `null` (DNK-99).
-  const server = new Hono<{ Variables: { portal: string | null } }>();
+  const server = new Hono<{ Variables: { portal: string | null; requestId: string } }>();
   const budget = limiter(config.rateLimit);
+
+  // Every request has a reference (DNK-116): sent back, in its log line and error body, and
+  // passed to the Runtime and Studio when they are called for it.
+  server.use(async (context, next) => {
+    const id = referenceOf(context.req.header(REQUEST_ID));
+    context.set('requestId', id);
+    const started = performance.now();
+    await withReference(id, next);
+    const status = context.res.status;
+    if (status >= 400 && (context.res.headers.get('content-type') ?? '').startsWith('application/json')) {
+      const body: unknown = await context.res
+        .clone()
+        .json()
+        .catch(() => null);
+      const completed = standardError(body, status, id);
+      if (completed !== null) {
+        const headers = new Headers(context.res.headers);
+        headers.delete('content-length');
+        context.res = new Response(JSON.stringify(completed), { status, headers });
+      }
+    }
+    context.res.headers.set(REQUEST_ID, id);
+    log.info('request', {
+      method: context.req.method,
+      // The route that answered, not this middleware's: no form answer or id from the path.
+      route: routePath(context, -1),
+      status,
+      durationMs: Math.round(performance.now() - started),
+      requestId: id,
+    });
+  });
 
   /**
    * The forms set by hand, then each decision a Donka project lists in its portal catalogue.
@@ -240,6 +273,22 @@ export function app({
     );
 
   server.get('/api/health', (context) => context.json({ status: 'ok' }));
+
+  // The routes every Donka service answers (DNK-116), asked from inside like `/api/health`.
+  server.get('/health', (context) => context.text('ok'));
+  server.get('/ready', async (context) => {
+    if (accounts) {
+      try {
+        await accounts.pool.query('select 1');
+      } catch {
+        return context.json({ error: 'unavailable', message: 'The database does not answer.' }, 503);
+      }
+    }
+    return context.text('ready');
+  });
+  server.get('/version', (context) =>
+    context.json({ service: 'fieldkit', version: process.env.SERVICE_VERSION ?? 'unknown' }),
+  );
 
   /** The workspace whose proven domain this is, when owners add their own domains. */
   async function portalOf(host: string): Promise<string | null> {
