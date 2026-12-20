@@ -20,6 +20,10 @@ export interface IntakeRequest {
   consent: { at: string; text: { en: string; fr: string } } | null;
   agent: { name: string; email: string } | null;
   locale: 'en' | 'fr';
+  /** The result the applicant was shown (DNK-81), for Studio's follow-up queue. */
+  outcome?: 'favourable' | 'review' | 'unfavourable';
+  /** The branch the applicant chose, when the form asks (`x-donka.form.branch`). */
+  branch?: string | null;
 }
 
 export interface Receipt {
