@@ -744,6 +744,7 @@ describe('accounts and workspaces (DNK-96)', { skip: DATABASE === undefined }, (
       appearance: 'light',
       headline: null,
       consent: null,
+      callback: null,
       freePlan: false,
     });
     assert.match(
