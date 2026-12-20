@@ -1,4 +1,5 @@
 export {
+  branchOf,
   catalogueOf,
   colourOf,
   ContractError,

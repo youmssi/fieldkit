@@ -730,6 +730,9 @@ describe("Studio's intake route (DNK-93)", () => {
         consent: undefined,
         agent: null,
         locale: 'en',
+        // The result shown, and no branch: this form asks for none (DNK-81).
+        outcome: 'favourable',
+        branch: null,
       },
     );
     assert.deepEqual((request.consent as Record<string, unknown>).text, {

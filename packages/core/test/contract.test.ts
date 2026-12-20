@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
-import { catalogueOf, ContractError, readContract, selfService, text } from '../src/index.ts';
+import { branchOf, catalogueOf, ContractError, readContract, selfService, text } from '../src/index.ts';
 
 // The input contract of Studio's retail-credit starter pack, as published with its release.
 const retail = readFileSync(new URL('fixtures/retail-credit.schema.json', import.meta.url), 'utf8');
@@ -192,5 +192,15 @@ describe('catalogueOf', () => {
     });
     assert.equal(catalogueOf({ type: 'object' }), null);
     assert.equal(catalogueOf('nothing'), null);
+  });
+});
+
+describe('branchOf', () => {
+  it('names the question whose answer is the branch, when the form asks for one (DNK-81)', () => {
+    assert.equal(branchOf({ 'x-donka': { form: { branch: ' applicant.branch ' } } }), 'applicant.branch');
+    assert.equal(branchOf({ 'x-donka': { form: { branch: '' } } }), null);
+    assert.equal(branchOf({ 'x-donka': { form: { branch: 3 } } }), null);
+    assert.equal(branchOf({ type: 'object' }), null);
+    assert.equal(branchOf(null), null);
   });
 });
