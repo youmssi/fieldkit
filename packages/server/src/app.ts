@@ -5,6 +5,7 @@
  * with the release; a form with a webhook also has each submission delivered there, signed.
  */
 import {
+  branchOf,
   catalogueOf,
   check,
   contractOf,
@@ -103,6 +104,16 @@ function answersOf(body: unknown): Answers | null {
     }
   }
   return answers;
+}
+
+/** The answer naming the applicant's branch, when the form asks for one (DNK-81). */
+function branchAnswer(contract: unknown, answers: Answers): string | null {
+  const field = branchOf(contract);
+  if (field === null) {
+    return null;
+  }
+  const value = answers[field];
+  return typeof value === 'string' || typeof value === 'number' ? String(value).slice(0, 200) : null;
 }
 
 /** The key of a form listed by a catalogue: its decision's path, without `.json`, in dashes. */
@@ -1098,6 +1109,8 @@ export function app({
               consent,
               agent,
               locale: isObject(body) && body.locale === 'fr' ? 'fr' : 'en',
+              outcome: result.outcome,
+              branch: branchAnswer(loaded.contract, answers),
             });
             // The agent opens the request in Studio; an applicant is never shown Studio.
             if (agent !== null) {

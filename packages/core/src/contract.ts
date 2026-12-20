@@ -340,6 +340,15 @@ export function titleOf(contract: unknown): Texts | null {
   return title === undefined ? null : texts(title);
 }
 
+/**
+ * The question whose answer names the applicant's branch, from `x-donka.form.branch` (a field
+ * path), or `null`. Studio files the request under that branch for its staff (DNK-81).
+ */
+export function branchOf(contract: unknown): string | null {
+  const branch = formHints(contract).branch;
+  return typeof branch === 'string' && branch.trim() !== '' ? branch.trim() : null;
+}
+
 /** The form's ending from `x-donka.form.ending`, or `null` for the page's own thanks. */
 export function endingOf(contract: unknown): Ending | null {
   const ending = formHints(contract).ending;

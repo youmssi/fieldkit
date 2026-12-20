@@ -64,6 +64,11 @@ that must be a number: `"cost": { "field": "loan.monthlyPayment", "label": { "en
 "unit": { "en": "GNF", "fr": "GNF" } }` under `x-donka.form.result`. It is shown with a favourable
 or to-review result, never with an unfavourable one.
 
+Each request sent to Studio carries the result the applicant was shown (`outcome`) and, when the
+form asks for a branch, the answer that names it: `"branch": "applicant.branch"` under
+`x-donka.form` names that question. Studio files the request under that branch in its follow-up
+queue (DNK-81).
+
 With `"callback"` in `FIELDKIT_PORTAL`, the result of a Donka form filled by the applicant offers a
 call back: the applicant types a phone number and ticks that consent. `fieldkit-server` sends the
 number, the consent text and when it was ticked to Studio (`POST /api/v1/intake/callbacks`, with
