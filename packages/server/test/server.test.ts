@@ -160,6 +160,15 @@ interface Call {
   body: unknown;
 }
 
+/** An error body without the fields the service standard adds to every error (DNK-116). */
+function legacy(body: unknown): unknown {
+  const { code, message, requestId, ...rest } = body as Record<string, unknown>;
+  assert.equal(typeof code, 'string');
+  assert.equal(typeof message, 'string');
+  assert.equal(typeof requestId, 'string');
+  return rest;
+}
+
 function fakeRuntime(decide: (context: Record<string, unknown>) => Response | Promise<Response>) {
   const calls: Call[] = [];
   const fetcher: Fetch = async (input, init) => {
@@ -350,7 +359,7 @@ describe('fieldkit-server', () => {
     const { instance, calls } = server(() => decided('approve'));
     const invalid = await submit(instance, { answers: { income: 10, months: 48 } });
     assert.equal(invalid.status, 422);
-    assert.deepEqual(await invalid.json(), {
+    assert.deepEqual(legacy(await invalid.json()), {
       error: 'invalid_answers',
       problems: [{ path: 'months', keyword: 'maximum' }],
     });
@@ -384,7 +393,7 @@ describe('fieldkit-server', () => {
 
   it('keeps the answers safe and says so when the Runtime is down or refuses', async () => {
     const down = server(() => new Response('', { status: 503 }));
-    assert.deepEqual(await (await submit(down.instance, { answers: { income: 1, months: 1 } })).json(), {
+    assert.deepEqual(legacy(await (await submit(down.instance, { answers: { income: 1, months: 1 } })).json()), {
       error: 'unavailable',
     });
     const refused = server(() => new Response('{}', { status: 422 }));
@@ -462,7 +471,7 @@ describe('a form from a file, with a webhook', () => {
     const { instance, received, delivery } = standalone(() => new Response('', { status: 204 }), [0], words);
     const refused = await send(instance, { name: 'Awa', email: 'awa@example.org' });
     assert.equal(refused.status, 400);
-    assert.deepEqual(await refused.json(), { error: 'consent_required' });
+    assert.deepEqual(legacy(await refused.json()), { error: 'consent_required' });
     assert.equal((await send(instance, { name: 'Awa', email: 'awa@example.org' }, false)).status, 400);
 
     assert.equal((await send(instance, { name: 'Awa', email: 'awa@example.org' }, true)).status, 200);
@@ -855,11 +864,13 @@ describe('a call back after the result (DNK-80)', () => {
 
   it('takes no number without the consent ticked, nor one that is not a number', async () => {
     const { sent, leave } = withStudio(CALL_ME, () => new Response(null, { status: 204 }));
-    assert.deepEqual(await (await leave('FK-1', { phone: '+224 620 12 34 56' })).json(), { error: 'consent_required' });
+    assert.deepEqual(legacy(await (await leave('FK-1', { phone: '+224 620 12 34 56' })).json()), {
+      error: 'consent_required',
+    });
     for (const phone of ['12', 'call me', '+224 620 12 34 56 78 90 12']) {
       const refused = await leave('FK-1', { phone, consent: true });
       assert.equal(refused.status, 400, phone);
-      assert.deepEqual(await refused.json(), { error: 'invalid_phone' });
+      assert.deepEqual(legacy(await refused.json()), { error: 'invalid_phone' });
     }
     const bot = await leave('FK-1', { phone: '+224 620 12 34 56', consent: true, website: 'x' });
     assert.equal(bot.status, 400);
@@ -876,7 +887,7 @@ describe('a call back after the result (DNK-80)', () => {
       const { leave } = withStudio(CALL_ME, () => Response.json({}, { status }));
       const answer = await leave('FK-1', { phone: '+224 620 12 34 56', consent: true });
       assert.equal(answer.status, expected);
-      assert.deepEqual(await answer.json(), { error: code });
+      assert.deepEqual(legacy(await answer.json()), { error: code });
     }
     const down = withStudio(CALL_ME, () => Promise.reject(new Error('connection refused')));
     assert.equal((await down.leave('FK-1', { phone: '+224 620 12 34 56', consent: true })).status, 503);
@@ -1368,5 +1379,47 @@ describe('the demonstration form in the image', () => {
       [3, 3],
     );
     assert.ok(form.fields.every((field) => !field.identifier && field.label.fr !== '' && field.label.en !== ''));
+  });
+});
+
+describe('the service standard (DNK-116)', () => {
+  it('answers health, readiness and version like every Donka service', async () => {
+    const { instance } = server(() => decided('approve'));
+    const health = await instance.request('/health');
+    assert.equal(health.status, 200);
+    assert.equal(await health.text(), 'ok');
+    const ready = await instance.request('/ready');
+    assert.equal(ready.status, 200);
+    assert.equal(await ready.text(), 'ready');
+    const version = (await (await instance.request('/version')).json()) as Record<string, unknown>;
+    assert.equal(version.service, 'fieldkit');
+    assert.equal(typeof version.version, 'string');
+    // The route clients used before stays.
+    assert.deepEqual(await (await instance.request('/api/health')).json(), { status: 'ok' });
+  });
+
+  it('keeps a safe request reference, replaces an unsafe one, and passes it to the Runtime', async () => {
+    const { instance, calls, logged } = server(() => decided('approve'));
+    const kept = await submit(instance, { answers: { income: 450000, months: 24 } }, { 'X-Request-Id': 'req_42' });
+    assert.equal(kept.headers.get('x-request-id'), 'req_42');
+    const evaluation = calls.find((call) => call.url.includes('/evaluate/'));
+    assert.equal(evaluation?.headers['X-Request-Id'], 'req_42');
+    assert.ok(logged.includes('request'));
+
+    const replaced = await instance.request('/health', { headers: { 'X-Request-Id': '<script>' } });
+    const id = replaced.headers.get('x-request-id') ?? '';
+    assert.notEqual(id, '<script>');
+    assert.match(id, /^[0-9a-f-]{36}$/);
+  });
+
+  it('completes error bodies with a code, a message and the reference, keeping error', async () => {
+    const { instance } = server(() => decided('approve'));
+    const response = await instance.request('/api/forms/other/contract', { headers: { 'X-Request-Id': 'req-9' } });
+    assert.equal(response.status, 404);
+    const body = (await response.json()) as Record<string, unknown>;
+    assert.equal(body.error, 'not_found');
+    assert.equal(body.code, 'NOT_FOUND');
+    assert.equal(body.requestId, 'req-9');
+    assert.equal(typeof body.message, 'string');
   });
 });

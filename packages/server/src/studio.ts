@@ -8,6 +8,7 @@
  * reference, which Studio stores once; the respondent is told Studio will receive it.
  */
 import type { Fetch } from './runtime.ts';
+import { referenceHeaders } from './request-id.ts';
 
 export interface IntakeRequest {
   releaseId: string;
@@ -89,7 +90,11 @@ export function studio(
     try {
       const response = await fetcher(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.token}` },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${settings.token}`,
+          ...referenceHeaders(),
+        },
         body,
         signal: AbortSignal.timeout(settings.timeoutMs),
       });
@@ -150,7 +155,11 @@ export function studio(
       try {
         const response = await fetcher(`${base}/api/v1/intake/callbacks`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.token}` },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${settings.token}`,
+            ...referenceHeaders(),
+          },
           body: JSON.stringify(request),
           signal: AbortSignal.timeout(settings.timeoutMs),
         });

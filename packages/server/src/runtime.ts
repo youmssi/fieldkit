@@ -4,6 +4,7 @@
  * only; the browser never sees it.
  */
 import type { DonkaSource } from './config.ts';
+import { referenceHeaders } from './request-id.ts';
 
 export type Fetch = typeof fetch;
 
@@ -81,7 +82,11 @@ export function runtime(config: RuntimeSettings, fetcher: Fetch = fetch): Runtim
     try {
       return await fetcher(`${config.url}${path}`, {
         ...init,
-        headers: { 'X-Access-Token': config.token, ...(init.headers as Record<string, string>) },
+        headers: {
+          'X-Access-Token': config.token,
+          ...referenceHeaders(),
+          ...(init.headers as Record<string, string>),
+        },
         signal: AbortSignal.timeout(config.timeoutMs),
       });
     } catch (error) {
