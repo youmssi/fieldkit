@@ -44,7 +44,7 @@ const base: Config = {
   webhookDelaysMs: [0],
   brand: FIELDKIT_BRAND,
   logo: null,
-  portal: { headline: null, consent: null },
+  portal: { headline: null, consent: null, callback: null },
   publicHosts: [],
   customDomains: null,
   host: '127.0.0.1',

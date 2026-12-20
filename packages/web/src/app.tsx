@@ -3,6 +3,7 @@ import {
   colourCss,
   colourOf,
   endingOf,
+  NON_BINDING,
   readContract,
   selfService,
   text,
@@ -18,10 +19,21 @@ import { Badge } from '@donka/fieldkit-ui/components/badge';
 import { Button } from '@donka/fieldkit-ui/components/button';
 import { Card, CardContent } from '@donka/fieldkit-ui/components/card';
 import { Checkbox } from '@donka/fieldkit-ui/components/checkbox';
+import { Input } from '@donka/fieldkit-ui/components/input';
 import { Label } from '@donka/fieldkit-ui/components/label';
 import { useEffect, useRef, useState } from 'react';
 
-import { contract, forms, modes, submit, type Decided, type FormSummary, type Modes } from './api.ts';
+import {
+  contract,
+  forms,
+  leaveCallback,
+  modes,
+  submit,
+  type CallbackSent,
+  type Decided,
+  type FormSummary,
+  type Modes,
+} from './api.ts';
 import { sections } from './catalogue.ts';
 import { applyAppearance, brand, FIELDKIT, FREE_PLAN, pointBrandCss, type BrandSummary } from './brand.ts';
 import { embedded, pathOf, reportHeight, routeOf, type Route } from './route.ts';
@@ -67,6 +79,13 @@ const WORDS = {
     notAnswered: 'Not answered',
     submit: 'See my result',
     send: 'Send',
+    callbackTitle: 'Would you like a call back?',
+    callbackPhone: 'Your phone number',
+    callbackSend: 'Ask for a call back',
+    callbackKept: 'Thank you: an adviser will call you back on this number.',
+    callbackInvalid: 'This does not look like a phone number. Check it and try again.',
+    callbackTaken: 'A number was already left for this request.',
+    callbackFailed: 'Your number could not be sent. Try again, or contact the bank with your reference.',
   },
   fr: {
     choose: 'Choisissez un formulaire',
@@ -109,6 +128,13 @@ const WORDS = {
     notAnswered: 'Sans réponse',
     submit: 'Voir mon résultat',
     send: 'Envoyer',
+    callbackTitle: 'Souhaitez-vous être rappelé ?',
+    callbackPhone: 'Votre numéro de téléphone',
+    callbackSend: 'Demander un rappel',
+    callbackKept: 'Merci : un conseiller vous rappellera à ce numéro.',
+    callbackInvalid: 'Ce numéro ne semble pas valable. Vérifiez-le et réessayez.',
+    callbackTaken: 'Un numéro a déjà été laissé pour cette demande.',
+    callbackFailed: 'Votre numéro n’a pas pu être envoyé. Réessayez, ou contactez la banque avec votre référence.',
   },
 } as const;
 
@@ -169,7 +195,7 @@ type Screen =
   | { kind: 'intro'; opened: Opened }
   | { kind: 'form'; opened: Opened; startAt?: string }
   | { kind: 'review'; opened: Opened; answers: Answers }
-  | { kind: 'result'; result: Decided }
+  | { kind: 'result'; result: Decided; key: string }
   | { kind: 'received'; reference: string; ending: Ending | null }
   | { kind: 'not-found' }
   | { kind: 'agents-only' }
@@ -311,7 +337,7 @@ export function App() {
     });
     if (sent.kind === 'decided') {
       write(`fieldkit:answers:${key}`, null);
-      setScreen({ kind: 'result', result: sent });
+      setScreen({ kind: 'result', result: sent, key });
     } else if (sent.kind === 'received') {
       write(`fieldkit:answers:${key}`, null);
       setScreen({ kind: 'received', reference: sent.reference, ending: opened.ending });
@@ -486,6 +512,7 @@ export function App() {
       {screen.kind === 'result' ? (
         <Result
           result={screen.result}
+          formKey={screen.key}
           locale={locale}
           onAgain={() => {
             go({ kind: 'portal' });
@@ -749,14 +776,37 @@ const BADGE = {
   unfavourable: 'border-transparent bg-muted text-foreground',
 } as const;
 
-function Result({ result, locale, onAgain }: { result: Decided; locale: Locale; onAgain: () => void }) {
+function Result({
+  result,
+  formKey,
+  locale,
+  onAgain,
+}: {
+  result: Decided;
+  formKey: string;
+  locale: Locale;
+  onAgain: () => void;
+}) {
   const words = WORDS[locale];
+  const cost = result.cost ?? null;
   return (
     <section className="flex flex-col gap-6" aria-live="polite">
       <Badge className={`self-start rounded-full px-3 py-1 text-sm ${BADGE[result.outcome]}`}>
         {words.outcome[result.outcome]}
       </Badge>
       <p className="text-lg">{text(result.text, locale)}</p>
+      {/* Every result says it is not binding, whatever the published wording says (DNK-80). */}
+      <p className="text-sm text-muted-foreground">{text(NON_BINDING, locale)}</p>
+      {cost ? (
+        <p className="text-base">
+          {text(cost.label, locale)}
+          {locale === 'fr' ? ' : ' : ': '}
+          <span className="font-semibold">
+            {new Intl.NumberFormat(locale === 'fr' ? 'fr-FR' : 'en-GB').format(cost.value)}
+            {cost.unit ? ` ${text(cost.unit, locale)}` : ''}
+          </span>
+        </p>
+      ) : null}
       <Reference reference={result.reference} locale={locale} />
       {result.studio ? (
         result.studio.link === null ? (
@@ -779,10 +829,96 @@ function Result({ result, locale, onAgain }: { result: Decided; locale: Locale; 
           </ul>
         </div>
       ) : null}
+      {result.callback ? (
+        <CallbackOffer formKey={formKey} reference={result.reference} consent={result.callback} locale={locale} />
+      ) : null}
       <Button type="button" variant="outline" size="lg" className="h-12 self-start text-base" onClick={onAgain}>
         {words.again}
       </Button>
     </section>
+  );
+}
+
+/** A phone number for a call back, sent only once the applicant ticked its consent (DNK-80). */
+function CallbackOffer({
+  formKey,
+  reference,
+  consent,
+  locale,
+}: {
+  formKey: string;
+  reference: string;
+  consent: Texts;
+  locale: Locale;
+}) {
+  const words = WORDS[locale];
+  const [phone, setPhone] = useState('');
+  const [agreed, setAgreed] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState<CallbackSent | null>(null);
+  if (sent === 'kept' || sent === 'taken') {
+    return (
+      <p role="status" className="text-base">
+        {sent === 'kept' ? words.callbackKept : words.callbackTaken}
+      </p>
+    );
+  }
+  const problem = sent === 'invalid' ? words.callbackInvalid : sent === null ? null : words.callbackFailed;
+  return (
+    <form
+      className="flex flex-col gap-4 rounded-lg border p-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        setSending(true);
+        void leaveCallback(formKey, reference, phone)
+          .then(setSent)
+          .finally(() => {
+            setSending(false);
+          });
+      }}
+    >
+      <h2 className="text-base font-semibold">{words.callbackTitle}</h2>
+      <div className="flex flex-col gap-2">
+        <Label htmlFor="callback-phone">{words.callbackPhone}</Label>
+        <Input
+          id="callback-phone"
+          type="tel"
+          inputMode="tel"
+          autoComplete="tel"
+          className="h-12 text-base"
+          value={phone}
+          aria-invalid={sent === 'invalid'}
+          onChange={(event) => {
+            setPhone(event.target.value);
+          }}
+        />
+      </div>
+      <div className="flex items-start gap-3">
+        <Checkbox
+          id="callback-consent"
+          checked={agreed}
+          onCheckedChange={(checked) => {
+            setAgreed(checked === true);
+          }}
+        />
+        <Label htmlFor="callback-consent" className="leading-snug font-normal">
+          {text(consent, locale)}
+        </Label>
+      </div>
+      {problem ? (
+        <p role="alert" className="text-sm text-destructive">
+          {problem}
+        </p>
+      ) : null}
+      <Button
+        type="submit"
+        size="lg"
+        className="h-12 self-start text-base"
+        disabled={!agreed || phone.trim() === '' || sending}
+      >
+        {words.callbackSend}
+      </Button>
+    </form>
   );
 }
 

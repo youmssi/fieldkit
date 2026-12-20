@@ -32,9 +32,24 @@ export interface StudioLog {
   warn(message: string, fields?: Record<string, unknown>): void;
 }
 
+/** A phone number an applicant left for a call back, with the consent they gave (DNK-80). */
+export interface CallbackRequest {
+  reference: string;
+  phone: string;
+  consent: { at: string; text: { en: string; fr: string } };
+}
+
+/** What Studio made of a call-back number: kept, refused as it is, unknown or taken, or unreachable. */
+export type CallbackOutcome = 'kept' | 'invalid' | 'not_found' | 'taken' | 'unavailable';
+
 export interface Studio {
   /** Sends a request: Studio's receipt, or `null` when it is kept to be sent again. */
   send(request: IntakeRequest): Promise<Receipt | null>;
+  /**
+   * Sends a call-back number once, while the applicant waits: it is never kept here nor sent
+   * again, so an applicant who sees it failed can try again or call the bank.
+   */
+  callback(request: CallbackRequest): Promise<CallbackOutcome>;
   /** Resolves once every request kept has been received or given up. */
   settled(): Promise<void>;
 }
@@ -62,7 +77,8 @@ export function studio(
   fetcher: Fetch = fetch,
 ): Studio {
   const underway = new Set<Promise<void>>();
-  const endpoint = `${settings.url.replace(/\/+$/, '')}/api/v1/intake/requests`;
+  const base = settings.url.replace(/\/+$/, '');
+  const endpoint = `${base}/api/v1/intake/requests`;
 
   /** One attempt: the receipt, `'final'` when Studio refused it for good, or `'again'`. */
   async function attempt(body: string, fields: Record<string, unknown>): Promise<Receipt | 'final' | 'again'> {
@@ -123,6 +139,36 @@ export function studio(
       });
       underway.add(running);
       return null;
+    },
+    async callback(request) {
+      // The number is never logged: only the reference says which request it was for.
+      const fields = { reference: request.reference };
+      try {
+        const response = await fetcher(`${base}/api/v1/intake/callbacks`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.token}` },
+          body: JSON.stringify(request),
+          signal: AbortSignal.timeout(settings.timeoutMs),
+        });
+        const outcome: CallbackOutcome = response.ok
+          ? 'kept'
+          : response.status === 400
+            ? 'invalid'
+            : response.status === 404
+              ? 'not_found'
+              : response.status === 409
+                ? 'taken'
+                : 'unavailable';
+        if (outcome === 'kept') {
+          log.info('call-back number sent to Studio', fields);
+        } else {
+          log.warn('Studio refused a call-back number', { ...fields, status: response.status });
+        }
+        return outcome;
+      } catch (error) {
+        log.warn('Studio unavailable for a call-back number', { ...fields, error: String(error) });
+        return 'unavailable';
+      }
     },
     async settled() {
       await Promise.all([...underway]);

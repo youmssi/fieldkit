@@ -118,6 +118,76 @@ describe('App', () => {
     expect(localStorage.getItem('fieldkit:answers:salary-loan')).toBeNull();
   });
 
+  it('labels the result non-binding, shows the indicative cost and takes a call-back number with its consent (DNK-80)', async () => {
+    const user = userEvent.setup();
+    let callback = 0;
+    const calls = serve((url, init) => {
+      if (url.endsWith('/callback')) {
+        callback += 1;
+        return callback === 1
+          ? Response.json({ error: 'invalid_phone' }, { status: 400 })
+          : Response.json({ kept: true });
+      }
+      return server(() =>
+        Response.json({
+          reference: 'FK-7K2Q-9MXA',
+          outcome: 'favourable',
+          text: { en: 'You look eligible.', fr: 'Vous semblez éligible.' },
+          documents: [],
+          cost: {
+            label: { en: 'Indicative monthly payment', fr: 'Mensualité indicative' },
+            value: 412500,
+            unit: { en: 'GNF', fr: 'GNF' },
+          },
+          callback: { en: 'Call me back on this number.', fr: 'J’accepte d’être rappelé à ce numéro.' },
+        }),
+      )(url, init);
+    });
+    render(<App />);
+
+    await answer(user, '450000');
+    await user.click(screen.getByRole('button', { name: 'Voir mon résultat' }));
+    expect(await screen.findByText(/Résultat indicatif, sans engagement/)).toBeVisible();
+    expect(screen.getByText(/Mensualité indicative/)).toHaveTextContent(/412\s500 GNF/);
+
+    // Nothing is sent before the consent is ticked.
+    const ask = screen.getByRole('button', { name: 'Demander un rappel' });
+    await user.type(screen.getByLabelText('Votre numéro de téléphone'), '62');
+    expect(ask).toBeDisabled();
+    await user.click(screen.getByLabelText('J’accepte d’être rappelé à ce numéro.'));
+    await user.click(ask);
+    expect(await screen.findByRole('alert')).toHaveTextContent('ne semble pas valable');
+
+    await user.type(screen.getByLabelText('Votre numéro de téléphone'), '0 12 34 56');
+    await user.click(ask);
+    expect(await screen.findByText('Merci : un conseiller vous rappellera à ce numéro.')).toBeVisible();
+    expect(calls.at(-1)).toEqual({
+      url: '/api/forms/salary-loan/submissions/FK-7K2Q-9MXA/callback',
+      body: { phone: '620 12 34 56', consent: true },
+    });
+  });
+
+  it('shows no call-back offer nor cost when the result carries none', async () => {
+    const user = userEvent.setup();
+    serve(
+      server(() =>
+        Response.json({
+          reference: 'FK-1',
+          outcome: 'unfavourable',
+          text: { en: 'Not on these answers.', fr: 'Pas sur ces réponses.' },
+          documents: [],
+          cost: null,
+        }),
+      ),
+    );
+    render(<App />);
+    await answer(user, '1');
+    await user.click(screen.getByRole('button', { name: 'Voir mon résultat' }));
+    expect(await screen.findByText('Pas sur ces réponses.')).toBeVisible();
+    expect(screen.getByText(/sans engagement/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Demander un rappel' })).toBeNull();
+  });
+
   it('sends an agent to sign in when the forms here are filled in branches only (DNK-93)', async () => {
     serve(
       server(() => new Response('', { status: 500 }), { modes: { selfService: false, assisted: true, agent: null } }),

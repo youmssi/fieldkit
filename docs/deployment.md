@@ -52,8 +52,14 @@ FIELDKIT_STUDIO_URL=https://studio.internal
 FIELDKIT_STUDIO_TOKEN_FILE=/run/secrets/studio-token
 FIELDKIT_DATABASE_URL_FILE=/run/secrets/database-url
 FIELDKIT_AUTH_SECRET_FILE=/run/secrets/auth-secret
-FIELDKIT_PORTAL={"headline":{"en":"Your requests online","fr":"Vos demandes en ligne"},"consent":{"en":"…","fr":"…"}}
+FIELDKIT_PORTAL={"headline":{"en":"Your requests online","fr":"Vos demandes en ligne"},"consent":{"en":"…","fr":"…"},"callback":{"en":"…","fr":"…"}}
 ```
+
+The public portal asks no document and no identity or account number: a Donka form's page leaves
+out the fields marked `x-donka.identifier`, and no form takes a file. Submissions and call-back
+numbers share the per-address request limit (`FIELDKIT_RATE_LIMIT`), and a hidden field turns
+away automated clients. A call-back number goes straight to Studio, which erases it after
+`DONKA_INTAKE_CALLBACK_DAYS` unless a file is opened on the request.
 
 ## Layout 2: the internal network only
 
@@ -102,7 +108,7 @@ FIELDKIT_AUTH_SECRET_FILE=/run/secrets/auth-secret
 | Branch network    | reverse proxy                     | 443     | 1, 2    | Agents open the portal               |
 | Reverse proxy     | `fieldkit-server`                 | 8070    | 1, 2    | The portal and its API               |
 | `fieldkit-server` | Runtime                           | its own | 1, 2    | Contracts and decisions              |
-| `fieldkit-server` | Studio                            | its own | 1, 2    | Requests to the intake route         |
+| `fieldkit-server` | Studio                            | its own | 1, 2    | Requests and call-back numbers       |
 | `fieldkit-server` | PostgreSQL                        | 5432    | 1, 2    | Accounts, stored forms and responses |
 | `fieldkit-server` | SMTP, identity provider, webhooks | theirs  | as used | Password resets, sign-in, deliveries |
 

@@ -23,6 +23,7 @@ import {
   publicAddress,
   loadConfig,
   referenceCode,
+  isPhone,
   runtime,
   studio,
   brandCss,
@@ -98,7 +99,7 @@ const config: Config = {
   webhookDelaysMs: [0],
   brand: FIELDKIT_BRAND,
   logo: null,
-  portal: { headline: null, consent: null },
+  portal: { headline: null, consent: null, callback: null },
   publicHosts: [],
   customDomains: null,
   host: '127.0.0.1',
@@ -328,6 +329,7 @@ describe('fieldkit-server', () => {
         outcome: 'favourable',
         text: { en: 'You look eligible.', fr: 'Vous semblez éligible.' },
         documents: [{ en: 'Payslips', fr: 'Bulletins de paie' }],
+        cost: null,
       },
     );
     const evaluation = calls.find((call) => call.url.includes('/evaluate/'));
@@ -433,7 +435,7 @@ describe('a form from a file, with a webhook', () => {
           },
         ],
         webhookSecret: 'whsec',
-        portal: { headline: null, consent },
+        portal: { headline: null, consent, callback: null },
       },
       runtime: null,
       webhooks: delivery,
@@ -539,6 +541,7 @@ describe('the brand', () => {
       appearance: 'device',
       headline: null,
       consent: null,
+      callback: null,
       freePlan: false,
     });
     const css = await instance.request('/brand.css');
@@ -653,7 +656,9 @@ describe('limits', () => {
 });
 
 describe("Studio's intake route (DNK-93)", () => {
-  function withStudio(answer: (attempt: number) => Response | Promise<Response>, delaysMs = [0]) {
+  const CALL_ME = { en: 'Call me back on this number.', fr: 'Rappelez-moi à ce numéro.' };
+
+  function withStudio(answer: (attempt: number) => Response | Promise<Response>, delaysMs = [0], callback = CALL_ME) {
     const runtimeFake = fakeRuntime(() => decided('approve'));
     const sent: Call[] = [];
     const logged: { message: string; fields?: Record<string, unknown> }[] = [];
@@ -679,7 +684,11 @@ describe("Studio's intake route (DNK-93)", () => {
       config: {
         ...config,
         studio: { url: 'http://studio.internal', token: 'dnk_log_secret' },
-        portal: { headline: null, consent: { en: 'We use your answers.', fr: 'Nous utilisons vos réponses.' } },
+        portal: {
+          headline: null,
+          consent: { en: 'We use your answers.', fr: 'Nous utilisons vos réponses.' },
+          callback,
+        },
       },
       runtime: runtime(
         { url: 'http://runtime.internal', token: 'dnk_rt_secret', contractTtlMs: 60_000, timeoutMs: 1_000 },
@@ -765,6 +774,139 @@ describe("Studio's intake route (DNK-93)", () => {
     await odd.intake.settled();
     assert.ok(odd.logged.some((entry) => entry.message === 'Studio answered without a receipt'));
     assert.ok(odd.logged.some((entry) => entry.message === 'request to Studio abandoned'));
+  });
+});
+
+describe('a call back after the result (DNK-80)', () => {
+  const CALL_ME = { en: 'Call me back on this number.', fr: 'Rappelez-moi à ce numéro.' };
+
+  function withStudio(callback: { en: string; fr: string } | null, answer: () => Response | Promise<Response>) {
+    const runtimeFake = fakeRuntime(() => decided('approve'));
+    let address = 0;
+    const sent: Call[] = [];
+    const logged: { message: string; fields?: Record<string, unknown> }[] = [];
+    const log = {
+      info: (message: string, fields?: Record<string, unknown>) => logged.push({ message, fields }),
+      warn: (message: string, fields?: Record<string, unknown>) => logged.push({ message, fields }),
+    };
+    const fetcher: Fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      sent.push({
+        url,
+        headers: (init?.headers ?? {}) as Record<string, string>,
+        body: JSON.parse(typeof init?.body === 'string' ? init.body : 'null'),
+      });
+      return url.endsWith('/intake/requests')
+        ? Response.json({ id: 'q-1', link: 'https://studio.bank.example/r/q-1' })
+        : answer();
+    };
+    const instance = app({
+      config: {
+        ...config,
+        studio: { url: 'http://studio.internal', token: 'dnk_log_secret' },
+        portal: { headline: null, consent: null, callback },
+      },
+      runtime: runtime(
+        { url: 'http://runtime.internal', token: 'dnk_rt_secret', contractTtlMs: 60_000, timeoutMs: 1_000 },
+        runtimeFake.fetcher,
+      ),
+      webhooks: null,
+      studio: studio(
+        { url: 'http://studio.internal', token: 'dnk_log_secret', delaysMs: [], timeoutMs: 1_000 },
+        log,
+        fetcher,
+      ),
+      log,
+      // Each call from its own address: the request limit is tested on its own.
+      remote: () => `10.0.1.${String((address += 1))}`,
+    });
+    const leave = (reference: string, body: unknown) =>
+      instance.request(`/api/forms/salary-loan/submissions/${reference}/callback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    return { instance, sent, logged, leave };
+  }
+
+  it('offers a call back with the result, and sends the number with its consent to Studio only', async () => {
+    const { instance, sent, logged, leave } = withStudio(CALL_ME, () => new Response(null, { status: 204 }));
+    const decided = await submit(instance, { answers: { income: 450000, months: 24 } });
+    const body = (await decided.json()) as { reference: string; callback?: unknown };
+    assert.deepEqual(body.callback, CALL_ME);
+
+    const kept = await leave(body.reference, { phone: ' +224 620 12 34 56 ', consent: true });
+    assert.equal(kept.status, 200);
+    assert.deepEqual(await kept.json(), { kept: true });
+    const call = sent.find((entry) => entry.url === 'http://studio.internal/api/v1/intake/callbacks');
+    assert.ok(call);
+    assert.equal(call.headers.Authorization, 'Bearer dnk_log_secret');
+    const sentBody = call.body as { reference: string; phone: string; consent: { at: string; text: unknown } };
+    assert.equal(sentBody.reference, body.reference);
+    assert.equal(sentBody.phone, '+224 620 12 34 56');
+    assert.deepEqual(sentBody.consent.text, CALL_ME);
+    assert.ok(!Number.isNaN(Date.parse(sentBody.consent.at)));
+    // The number is never written to the logs.
+    assert.equal(JSON.stringify(logged).includes('620'), false);
+  });
+
+  it('takes no number without the consent ticked, nor one that is not a number', async () => {
+    const { sent, leave } = withStudio(CALL_ME, () => new Response(null, { status: 204 }));
+    assert.deepEqual(await (await leave('FK-1', { phone: '+224 620 12 34 56' })).json(), { error: 'consent_required' });
+    for (const phone of ['12', 'call me', '+224 620 12 34 56 78 90 12']) {
+      const refused = await leave('FK-1', { phone, consent: true });
+      assert.equal(refused.status, 400, phone);
+      assert.deepEqual(await refused.json(), { error: 'invalid_phone' });
+    }
+    const bot = await leave('FK-1', { phone: '+224 620 12 34 56', consent: true, website: 'x' });
+    assert.equal(bot.status, 400);
+    assert.equal(sent.filter((entry) => entry.url.endsWith('/callbacks')).length, 0);
+  });
+
+  it("passes on Studio's answer: unknown request, a number already left, or out of reach", async () => {
+    for (const [status, expected, code] of [
+      [404, 404, 'not_found'],
+      [409, 409, 'taken'],
+      [400, 400, 'invalid_phone'],
+      [503, 503, 'unavailable'],
+    ] as const) {
+      const { leave } = withStudio(CALL_ME, () => Response.json({}, { status }));
+      const answer = await leave('FK-1', { phone: '+224 620 12 34 56', consent: true });
+      assert.equal(answer.status, expected);
+      assert.deepEqual(await answer.json(), { error: code });
+    }
+    const down = withStudio(CALL_ME, () => Promise.reject(new Error('connection refused')));
+    assert.equal((await down.leave('FK-1', { phone: '+224 620 12 34 56', consent: true })).status, 503);
+  });
+
+  it('offers no call back when the portal sets no consent for it', async () => {
+    const { instance, leave } = withStudio(null, () => new Response(null, { status: 204 }));
+    const decided = (await (await submit(instance, { answers: { income: 450000, months: 24 } })).json()) as Record<
+      string,
+      unknown
+    >;
+    assert.equal(decided.callback, undefined);
+    assert.equal((await leave(String(decided.reference), { phone: '+224 620 12 34 56', consent: true })).status, 404);
+  });
+
+  it('reads a phone number as Studio does', () => {
+    for (const phone of ['+224 620 12 34 56', '620123456', '(022) 41-12.34']) {
+      assert.equal(isPhone(phone), true, phone);
+    }
+    for (const phone of ['12345', '+224 abc', '++224620123456', '1234567890123456']) {
+      assert.equal(isPhone(phone), false, phone);
+    }
+  });
+
+  it('reads the call-back consent from FIELDKIT_PORTAL', () => {
+    const base = {
+      FIELDKIT_RUNTIME_URL: 'http://runtime:8080/',
+      FIELDKIT_RUNTIME_TOKEN: 'dnk_rt_x',
+      FIELDKIT_FORMS: '[{"key":"salary-loan","project":"credit","decision":"salary.json"}]',
+    };
+    const loaded = loadConfig({ ...base, FIELDKIT_PORTAL: JSON.stringify({ callback: CALL_ME }) });
+    assert.deepEqual(loaded.portal.callback, CALL_ME);
+    assert.throws(() => loadConfig({ ...base, FIELDKIT_PORTAL: '{"callback":3}' }), /FIELDKIT_PORTAL\.callback/);
   });
 });
 
@@ -1060,10 +1202,11 @@ describe('the portal on its own domain (DNK-99)', () => {
     const portal = {
       headline: { en: 'Your loan in minutes', fr: 'Votre prêt en quelques minutes' },
       consent: { en: 'I agree.', fr: 'J’accepte.' },
+      callback: { en: 'Call me back.', fr: 'Rappelez-moi.' },
     };
     const { instance } = server(() => decided('approve'), { portal });
     const brand = (await (await instance.request('/api/brand')).json()) as Record<string, unknown>;
-    assert.deepEqual({ headline: brand.headline, consent: brand.consent }, portal);
+    assert.deepEqual({ headline: brand.headline, consent: brand.consent, callback: brand.callback }, portal);
 
     const qr = await request(instance, '/api/forms/salary-loan/qr.svg', { host: 'credit.bank.example' });
     assert.equal(qr.headers.get('content-type'), 'image/svg+xml');
@@ -1114,7 +1257,11 @@ describe('the portal on its own domain (DNK-99)', () => {
       FIELDKIT_PORTAL: '{"headline":{"en":"Loans","fr":"Prêts"},"consent":"Oui"}',
       FIELDKIT_PUBLIC_HOSTS: 'Credit.Bank.example, credit.bank.example:8443',
     });
-    assert.deepEqual(loaded.portal, { headline: { en: 'Loans', fr: 'Prêts' }, consent: { en: 'Oui', fr: 'Oui' } });
+    assert.deepEqual(loaded.portal, {
+      headline: { en: 'Loans', fr: 'Prêts' },
+      consent: { en: 'Oui', fr: 'Oui' },
+      callback: null,
+    });
     assert.deepEqual(loaded.publicHosts, ['credit.bank.example', 'credit.bank.example:8443']);
     const [contact] = loaded.forms;
     assert.ok(contact);
