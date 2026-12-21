@@ -36,6 +36,7 @@ import {
   type Config,
   type Fetch,
 } from '../src/index.ts';
+import { jsonLog } from '../src/log.ts';
 
 const contract = {
   type: 'object',
@@ -1382,6 +1383,8 @@ describe('the demonstration form in the image', () => {
   });
 });
 
+const demoFile = new URL('../../../examples/demo.json', import.meta.url).pathname;
+
 describe('the service standard (DNK-116)', () => {
   it('answers health, readiness and version like every Donka service', async () => {
     const { instance } = server(() => decided('approve'));
@@ -1410,6 +1413,48 @@ describe('the service standard (DNK-116)', () => {
     const id = replaced.headers.get('x-request-id') ?? '';
     assert.notEqual(id, '<script>');
     assert.match(id, /^[0-9a-f-]{36}$/);
+  });
+
+  it('writes each log line as one JSON object, timestamp, level and message first', () => {
+    const lines: string[] = [];
+    const log = jsonLog(
+      (line) => lines.push(line),
+      () => new Date('2026-12-21T09:00:00Z'),
+    );
+    log.info('request', { method: 'GET', status: 200 });
+    log.error('FIELDKIT_PORT: a port');
+    assert.ok(lines.every((line) => line.endsWith('\n') && !line.slice(0, -1).includes('\n')));
+    const first = JSON.parse(lines[0] ?? '') as Record<string, unknown>;
+    assert.deepEqual(Object.keys(first).slice(0, 3), ['timestamp', 'level', 'message']);
+    assert.deepEqual(first, {
+      timestamp: '2026-12-21T09:00:00.000Z',
+      level: 'INFO',
+      message: 'request',
+      method: 'GET',
+      status: 200,
+    });
+    assert.equal((JSON.parse(lines[1] ?? '') as Record<string, unknown>).level, 'ERROR');
+  });
+
+  it('logs one line per request with its route template, status, duration and reference', async () => {
+    const logged: { message: string; fields?: Record<string, unknown> }[] = [];
+    const instance = app({
+      config: loadConfig({ FIELDKIT_FORMS: JSON.stringify([{ key: 'demo', file: demoFile }]) }),
+      runtime: null,
+      webhooks: null,
+      log: {
+        info: (message, fields) => logged.push({ message, fields }),
+        warn: (message, fields) => logged.push({ message, fields }),
+      },
+      remote: () => '10.0.0.8',
+    });
+    await instance.request('/api/forms/demo/contract', { headers: { 'X-Request-Id': 'req-7' } });
+    const line = logged.find((entry) => entry.message === 'request');
+    assert.deepEqual(Object.keys(line?.fields ?? {}).sort(), ['durationMs', 'method', 'requestId', 'route', 'status']);
+    assert.equal(line?.fields?.route, '/api/forms/:key/contract');
+    assert.equal(line?.fields?.status, 200);
+    assert.equal(line?.fields?.requestId, 'req-7');
+    assert.equal(typeof line?.fields?.durationMs, 'number');
   });
 
   it('completes error bodies with a code, a message and the reference, keeping error', async () => {
