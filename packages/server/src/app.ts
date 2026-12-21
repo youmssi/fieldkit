@@ -164,8 +164,9 @@ export function app({
     context.res.headers.set(REQUEST_ID, id);
     log.info('request', {
       method: context.req.method,
-      // The route that answered, not this middleware's: no form answer or id from the path.
-      route: routePath(context, -1),
+      // The route that answered (after `next`, the route index is the responder's), never the
+      // path itself: no form answer or id from the path.
+      route: routePath(context),
       status,
       durationMs: Math.round(performance.now() - started),
       requestId: id,

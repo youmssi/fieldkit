@@ -56,9 +56,10 @@ pnpm test
 pnpm build
 pnpm --filter @donka/fieldkit-web test:e2e
 pnpm audit:security
+node scripts/check-links.mjs   # relative links and headings of the Markdown pages
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same commands and blocks the merge when one fails.
+CI (`.github/workflows/ci.yml`, and `links.yml` for the links) runs the same commands and blocks the merge when one fails.
 
 ## 5. Pull requests and releases
 
