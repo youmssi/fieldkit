@@ -74,6 +74,24 @@ jobs:
         run: |
           PGPASSWORD=fieldkit psql -h 127.0.0.1 -U fieldkit -d fieldkit_test -c 'create database fieldkit_e2e'
           pnpm --filter @donka/fieldkit-web test:e2e
+        env:
+          # The "put a form online" guide's screens, in English and French (DNK-115).
+          FIELDKIT_GUIDE_SHOTS: ${{ runner.temp }}/guide-screens
+
+      - name: Guide screens
+        run: |
+          for locale in en fr; do
+            for step in 1 2 3; do
+              test -s "$RUNNER_TEMP/guide-screens/$locale/put-form-online-$step.png"
+            done
+          done
+          echo "6 guide screens taken"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guide-screens
+          path: ${{ runner.temp }}/guide-screens
+          retention-days: 30
 
       - name: Dependency security
         run: pnpm audit:security
