@@ -5,6 +5,9 @@
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-1d4f91)](LICENSE)
 [![Part of Donka](https://img.shields.io/badge/part%20of-Donka-1d4f91)](https://github.com/youmssi/donka)
 
+[Documentation](https://github.com/youmssi/donka-docs) · [Deployment](docs/deployment.md) ·
+[Security](SECURITY.md) · [Contributing](AGENTS.md)
+
 Step-by-step forms for anyone, in the spirit of Tally, with or without Donka. A form is a draft-07
 JSON Schema with `x-donka` hints (labels and help in English and French, choices, pages, result
 wording). It comes from one source:
