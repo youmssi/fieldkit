@@ -1449,12 +1449,13 @@ describe('the service standard (DNK-116)', () => {
       remote: () => '10.0.0.8',
     });
     await instance.request('/api/forms/demo/contract', { headers: { 'X-Request-Id': 'req-7' } });
-    const line = logged.find((entry) => entry.message === 'request');
-    assert.deepEqual(Object.keys(line?.fields ?? {}).sort(), ['durationMs', 'method', 'requestId', 'route', 'status']);
-    assert.equal(line?.fields?.route, '/api/forms/:key/contract');
-    assert.equal(line?.fields?.status, 200);
-    assert.equal(line?.fields?.requestId, 'req-7');
-    assert.equal(typeof line?.fields?.durationMs, 'number');
+    const fields = logged.find((entry) => entry.message === 'request')?.fields;
+    assert.ok(fields, 'a request line');
+    assert.deepEqual(Object.keys(fields).sort(), ['durationMs', 'method', 'requestId', 'route', 'status']);
+    assert.equal(fields.route, '/api/forms/:key/contract');
+    assert.equal(fields.status, 200);
+    assert.equal(fields.requestId, 'req-7');
+    assert.equal(typeof fields.durationMs, 'number');
   });
 
   it('completes error bodies with a code, a message and the reference, keeping error', async () => {
