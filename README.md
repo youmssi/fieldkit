@@ -5,7 +5,7 @@
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-1d4f91)](LICENSE)
 [![Part of Donka](https://img.shields.io/badge/part%20of-Donka-1d4f91)](https://github.com/youmssi/donka)
 
-[Documentation](https://github.com/youmssi/donka-docs) · [Deployment](docs/deployment.md) ·
+[Documentation](https://github.com/youmssi/donka-docs) · [Deployment](docs/deployment.md) · [Limits](docs/limits.md) ·
 [Security](SECURITY.md) · [Contributing](AGENTS.md)
 
 Step-by-step forms for anyone, in the spirit of Tally, with or without Donka. A form is a draft-07

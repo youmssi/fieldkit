@@ -119,3 +119,18 @@ jobs:
           curl -fsS http://127.0.0.1:8070/api/forms/contact/contract > /dev/null
           curl -fsS http://127.0.0.1:8070/f/contact > /dev/null
           docker logs fieldkit
+
+      # Fieldkit's limits (DNK-117): image size, start time, memory at rest and under load, and
+      # the largest form it reads and takes. It measures; it fails only when it cannot measure.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Limits
+        run: |
+          docker rm -f fieldkit
+          node --test scripts/measure-limits.test.mjs
+          scripts/measure-limits.sh fieldkit:ci limits.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: limits
+          path: limits.json
