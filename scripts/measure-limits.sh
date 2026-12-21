@@ -61,4 +61,4 @@ jq -n --arg image "$image" \
     image: {image: $image, megabytes: $size}, startSeconds: $ready,
     memoryMiB: {atRest: $rest, underLoad: $peak}} + $measured[0]' > "$out"
 echo "measure-limits: written to $out"
-jq -c '{image, startSeconds, memoryMiB, submissions}' "$out"
+jq -c . "$out"
