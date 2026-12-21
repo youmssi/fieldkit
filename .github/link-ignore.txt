@@ -1,0 +1,3 @@
+# Outside links the weekly check does not request, one regular expression per line.
+# The repository is private: its own pages answer 404 to a visitor who is not signed in.
+^https://github\.com/youmssi/fieldkit(/|$)
