@@ -104,7 +104,7 @@ class Browser {
       }
     }
     const text = await response.text();
-    let json: Record<string, unknown> = {};
+    let json: Record<string, unknown>;
     try {
       json = (text === '' ? null : (JSON.parse(text) as Record<string, unknown> | null)) ?? {};
     } catch {
