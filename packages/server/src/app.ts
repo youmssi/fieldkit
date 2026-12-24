@@ -25,7 +25,7 @@ import dns from 'node:dns/promises';
 
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { routePath } from 'hono/route';
+import { matchedRoutes } from 'hono/route';
 
 import type { Accounts, Agent } from './accounts.ts';
 import { BrandError, brandCss, PREVIEW, readBrand, readLogo, type Brand } from './brand.ts';
@@ -126,6 +126,17 @@ export function keyOf(decision: string): string {
     .slice(0, 63);
 }
 
+/**
+ * The template of the route that answered: the first matched route registered for a method, since
+ * middleware (`use`, method ALL) passes on and a handler answers. After `next`, Hono 5 gives the
+ * route index back to the middleware, so the index cannot tell. Without one (nothing answered),
+ * the last route matched.
+ */
+function answeringRoute(context: Context): string {
+  const routes = matchedRoutes(context);
+  return (routes.find((route) => route.method !== 'ALL') ?? routes.at(-1))?.path ?? '';
+}
+
 export function app({
   config,
   runtime,
@@ -164,9 +175,8 @@ export function app({
     context.res.headers.set(REQUEST_ID, id);
     log.info('request', {
       method: context.req.method,
-      // The route that answered (after `next`, the route index is the responder's), never the
-      // path itself: no form answer or id from the path.
-      route: routePath(context),
+      // The route that answered, never the path itself: no form answer or id from the path.
+      route: answeringRoute(context),
       status,
       durationMs: Math.round(performance.now() - started),
       requestId: id,
