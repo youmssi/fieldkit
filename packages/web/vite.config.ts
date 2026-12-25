@@ -12,5 +12,12 @@ export default defineConfig({
     include: ['test/**/*.test.{ts,tsx}'],
     exclude: ['e2e/**'],
     css: false,
+    // DNK-125: logic in .ts is measured; screens in .tsx are checked by the browser journeys.
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.ts'],
+      exclude: ['src/**/*.d.ts'],
+      thresholds: { lines: 70 },
+    },
   },
 });

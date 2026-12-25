@@ -14,6 +14,7 @@
     "lint": "eslint .",
     "typecheck": "pnpm --recursive exec tsc --noEmit -p .",
     "test": "pnpm --recursive test",
+    "test:coverage": "pnpm --recursive test:coverage",
     "audit:security": "pnpm audit --audit-level high",
     "build": "pnpm --filter @donka/fieldkit-web build"
   },

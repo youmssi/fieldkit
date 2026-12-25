@@ -12,7 +12,8 @@
   },
   "scripts": {
     "start": "node src/main.ts",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "node --test \"test/**/*.test.ts\"",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-lines=70 \"test/**/*.test.ts\""
   },
   "dependencies": {
     "@donka/fieldkit-core": "workspace:*",
