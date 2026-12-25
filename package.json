@@ -1,5 +1,6 @@
 {
   "name": "fieldkit",
+  "version": "0.2.1",
   "private": true,
   "description": "Fieldkit by Donka: forms drawn from a Donka release's input contract",
   "license": "MIT",

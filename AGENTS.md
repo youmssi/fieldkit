@@ -66,6 +66,9 @@ CI (`.github/workflows/ci.yml`, and `links.yml` for the links) runs the same com
 - Title = the squash commit title. Body: Summary, Changes, what a user notices, Tests and
   checks, `Refs:`.
 - `develop` → `main` through a promotion pull request merged with a **merge commit**.
+- On `main`, release-please keeps a release pull request open with the next version and its
+  `CHANGELOG.md` entry; merging it tags `vX.Y.Z`, publishes the signed image and brings the
+  release back into `develop` (`release.yml`, `back-merge.yml`).
 
 ## 6. Repository map
 
