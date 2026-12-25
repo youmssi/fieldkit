@@ -13,6 +13,11 @@
  * Only the named output field is read, and only its configured wording is shown: nothing else
  * the decision returns, such as a reason marked confidential, ever reaches the applicant. An
  * unknown value is shown as "to review" with neutral wording.
+ *
+ * A result may also show an indicative cost (DNK-80), read from one more named output field, a
+ * number, with its label and unit: `"cost": { "field": "loan.monthlyPayment", "label": { … },
+ * "unit": { "en": "GNF a month", … } }`. It is shown only when the result is not unfavourable.
+ * Every result is labelled non-binding ({@link NON_BINDING}), whatever the wording says.
  */
 import { ContractError } from './contract.ts';
 import type { Texts } from './contract.ts';
@@ -27,10 +32,30 @@ export interface Result {
   documents: Texts[];
 }
 
+/** An indicative cost, as the applicant reads it. */
+export interface Cost {
+  label: Texts;
+  value: number;
+  unit: Texts | null;
+}
+
+/** A result as shown for one decision: its wording and, when published, the indicative cost. */
+export interface Shown extends Result {
+  cost: Cost | null;
+}
+
 export interface Presentation {
   field: string;
   values: Map<string, Result>;
+  /** Where the indicative cost is read, and how it is labelled; `null` when none is published. */
+  cost: { field: string; label: Texts; unit: Texts | null } | null;
 }
+
+/** Shown with every result: a pre-qualification never commits the lender. */
+export const NON_BINDING: Texts = {
+  en: 'Indicative result, not binding: the bank decides once your documents are checked.',
+  fr: 'Résultat indicatif, sans engagement : la banque décide après vérification de vos pièces.',
+};
 
 /** Neutral wording when Studio gives none: it states the result, never a reason. */
 export const NEUTRAL: Record<Outcome, Texts> = {
@@ -85,7 +110,18 @@ export function presentation(contract: Json): Presentation {
   if (values.size === 0) {
     throw new ContractError('the result wording lists no value');
   }
-  return { field: result.field, values };
+  return { field: result.field, values, cost: costOf(result.cost) };
+}
+
+function costOf(value: unknown): Presentation['cost'] {
+  if (value === undefined) {
+    return null;
+  }
+  const label = isObject(value) ? texts(value.label) : null;
+  if (!isObject(value) || typeof value.field !== 'string' || value.field === '' || label === null) {
+    throw new ContractError('the indicative cost needs a field and a label (x-donka.form.result.cost)');
+  }
+  return { field: value.field, label, unit: texts(value.unit) };
 }
 
 function at(output: unknown, path: string): unknown {
@@ -97,11 +133,22 @@ function at(output: unknown, path: string): unknown {
 }
 
 /** The result shown for a decision's output. */
-export function present(wording: Presentation, output: unknown): Result {
+export function present(wording: Presentation, output: unknown): Shown {
   const value = at(output, wording.field);
   const known =
     typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
       ? wording.values.get(String(value))
       : undefined;
-  return known ?? { outcome: 'review', text: NEUTRAL.review, documents: [] };
+  const result = known ?? { outcome: 'review', text: NEUTRAL.review, documents: [] };
+  return { ...result, cost: result.outcome === 'unfavourable' ? null : shownCost(wording, output) };
+}
+
+function shownCost(wording: Presentation, output: unknown): Cost | null {
+  if (wording.cost === null) {
+    return null;
+  }
+  const value = at(output, wording.cost.field);
+  return typeof value === 'number' && Number.isFinite(value)
+    ? { label: wording.cost.label, value, unit: wording.cost.unit }
+    : null;
 }

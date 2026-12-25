@@ -5,6 +5,7 @@
  * with the release; a form with a webhook also has each submission delivered there, signed.
  */
 import {
+  branchOf,
   catalogueOf,
   check,
   contractOf,
@@ -24,14 +25,16 @@ import dns from 'node:dns/promises';
 
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import { matchedRoutes } from 'hono/route';
 
 import type { Accounts, Agent } from './accounts.ts';
 import { BrandError, brandCss, PREVIEW, readBrand, readLogo, type Brand } from './brand.ts';
 import type { Config, FormSetting } from './config.ts';
-import { clientAddress, limiter, referenceCode } from './limits.ts';
+import { clientAddress, isPhone, limiter, referenceCode } from './limits.ts';
 import { checkContract } from './contract-check.ts';
 import { servePage } from './page.ts';
 import { EMBED_SCRIPT, NOT_FOUND_PAGE, publicAddress, qrSvg } from './portal.ts';
+import { referenceOf, REQUEST_ID, standardError, withReference } from './request-id.ts';
 import { RuntimeRefused, RuntimeUnavailable, type Runtime } from './runtime.ts';
 import { responsesCsv } from './csv.ts';
 import {
@@ -103,6 +106,16 @@ function answersOf(body: unknown): Answers | null {
   return answers;
 }
 
+/** The answer naming the applicant's branch, when the form asks for one (DNK-81). */
+function branchAnswer(contract: unknown, answers: Answers): string | null {
+  const field = branchOf(contract);
+  if (field === null) {
+    return null;
+  }
+  const value = answers[field];
+  return typeof value === 'string' || typeof value === 'number' ? String(value).slice(0, 200) : null;
+}
+
 /** The key of a form listed by a catalogue: its decision's path, without `.json`, in dashes. */
 export function keyOf(decision: string): string {
   return decision
@@ -111,6 +124,17 @@ export function keyOf(decision: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 63);
+}
+
+/**
+ * The template of the route that answered: the first matched route registered for a method, since
+ * middleware (`use`, method ALL) passes on and a handler answers. After `next`, Hono 5 gives the
+ * route index back to the middleware, so the index cannot tell. Without one (nothing answered),
+ * the last route matched.
+ */
+function answeringRoute(context: Context): string {
+  const routes = matchedRoutes(context);
+  return (routes.find((route) => route.method !== 'ALL') ?? routes.at(-1))?.path ?? '';
 }
 
 export function app({
@@ -125,8 +149,39 @@ export function app({
   resolveTxt = (name) => dns.resolveTxt(name),
 }: Dependencies) {
   // `portal`: the workspace whose own domain the request names, or `null` (DNK-99).
-  const server = new Hono<{ Variables: { portal: string | null } }>();
+  const server = new Hono<{ Variables: { portal: string | null; requestId: string } }>();
   const budget = limiter(config.rateLimit);
+
+  // Every request has a reference (DNK-116): sent back, in its log line and error body, and
+  // passed to the Runtime and Studio when they are called for it.
+  server.use(async (context, next) => {
+    const id = referenceOf(context.req.header(REQUEST_ID));
+    context.set('requestId', id);
+    const started = performance.now();
+    await withReference(id, next);
+    const status = context.res.status;
+    if (status >= 400 && (context.res.headers.get('content-type') ?? '').startsWith('application/json')) {
+      const body: unknown = await context.res
+        .clone()
+        .json()
+        .catch(() => null);
+      const completed = standardError(body, status, id);
+      if (completed !== null) {
+        const headers = new Headers(context.res.headers);
+        headers.delete('content-length');
+        context.res = new Response(JSON.stringify(completed), { status, headers });
+      }
+    }
+    context.res.headers.set(REQUEST_ID, id);
+    log.info('request', {
+      method: context.req.method,
+      // The route that answered, never the path itself: no form answer or id from the path.
+      route: answeringRoute(context),
+      status,
+      durationMs: Math.round(performance.now() - started),
+      requestId: id,
+    });
+  });
 
   /**
    * The forms set by hand, then each decision a Donka project lists in its portal catalogue.
@@ -240,6 +295,22 @@ export function app({
     );
 
   server.get('/api/health', (context) => context.json({ status: 'ok' }));
+
+  // The routes every Donka service answers (DNK-116), asked from inside like `/api/health`.
+  server.get('/health', (context) => context.text('ok'));
+  server.get('/ready', async (context) => {
+    if (accounts) {
+      try {
+        await accounts.pool.query('select 1');
+      } catch {
+        return context.json({ error: 'unavailable', message: 'The database does not answer.' }, 503);
+      }
+    }
+    return context.text('ready');
+  });
+  server.get('/version', (context) =>
+    context.json({ service: 'fieldkit', version: process.env.SERVICE_VERSION ?? 'unknown' }),
+  );
 
   /** The workspace whose proven domain this is, when owners add their own domains. */
   async function portalOf(host: string): Promise<string | null> {
@@ -822,6 +893,7 @@ export function app({
       appearance: brand.appearance,
       headline: config.portal.headline,
       consent: config.portal.consent,
+      callback: config.portal.callback,
       freePlan: config.freePlan,
     });
   });
@@ -1048,10 +1120,15 @@ export function app({
               consent,
               agent,
               locale: isObject(body) && body.locale === 'fr' ? 'fr' : 'en',
+              outcome: result.outcome,
+              branch: branchAnswer(loaded.contract, answers),
             });
             // The agent opens the request in Studio; an applicant is never shown Studio.
             if (agent !== null) {
               reply.studio = receipt === null ? { link: null } : { link: receipt.link };
+            } else if (config.portal.callback !== null) {
+              // The applicant may leave a number for a call back, with its own consent (DNK-80).
+              reply.callback = config.portal.callback;
             }
           }
           log.info('submission decided', {
@@ -1096,6 +1173,61 @@ export function app({
         });
       }
       return context.json(reply);
+    },
+  );
+
+  // A phone number for a call back, left after the result with its own consent (DNK-80). It goes
+  // to Studio with the request's reference and is neither kept nor logged here.
+  server.post(
+    '/api/forms/:key/submissions/:reference/callback',
+    bodyLimit({ maxSize: 1024, onError: (context) => context.json({ error: 'too_large' }, 413) }),
+    async (context) => {
+      const words = config.portal.callback;
+      const setting = await find(context.req.param('key'), context.get('portal'));
+      if (words === null || studio === null || !setting || setting.source.kind !== 'donka') {
+        return context.json({ error: 'not_found' }, 404);
+      }
+      const wait = budget.take(
+        clientAddress(remote(context), context.req.header('x-forwarded-for'), config.trustedProxies),
+      );
+      if (wait > 0) {
+        context.header('Retry-After', String(wait));
+        return context.json({ error: 'rate_limited', retryAfter: wait }, 429);
+      }
+      let body: unknown;
+      try {
+        body = await context.req.json();
+      } catch {
+        return context.json({ error: 'invalid' }, 400);
+      }
+      if (!isObject(body) || (typeof body.website === 'string' && body.website !== '')) {
+        return context.json({ error: 'invalid' }, 400);
+      }
+      if (body.consent !== true) {
+        return context.json({ error: 'consent_required' }, 400);
+      }
+      const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+      if (!isPhone(phone)) {
+        return context.json({ error: 'invalid_phone' }, 400);
+      }
+      const reference = context.req.param('reference');
+      const outcome = await studio.callback({
+        reference,
+        phone,
+        consent: { at: new Date().toISOString(), text: words },
+      });
+      switch (outcome) {
+        case 'kept':
+          return context.json({ kept: true });
+        case 'invalid':
+          return context.json({ error: 'invalid_phone' }, 400);
+        case 'not_found':
+          return context.json({ error: 'not_found' }, 404);
+        case 'taken':
+          return context.json({ error: 'taken' }, 409);
+        default:
+          return context.json({ error: 'unavailable' }, 503);
+      }
     },
   );
 

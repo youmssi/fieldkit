@@ -1,5 +1,5 @@
 /** fieldkit-server's routes, as the page calls them. The page never talks to Donka or a webhook itself. */
-import type { Answers, Catalogue, Outcome, Problem, Texts } from '@donka/fieldkit-core';
+import type { Answers, Catalogue, Cost, Outcome, Problem, Texts } from '@donka/fieldkit-core';
 import type { Layout } from '@donka/fieldkit-react';
 
 export interface FormSummary {
@@ -17,8 +17,12 @@ export interface Decided {
   outcome: Outcome;
   text: Texts;
   documents: Texts[];
+  /** An indicative cost the decision computed (DNK-80); `null` when none is published. */
+  cost?: Cost | null;
   /** For an agent (the assisted mode): where the request opens in Studio; `null` while Studio is out of reach. */
   studio?: { link: string | null };
+  /** The consent to tick to leave a number for a call back (DNK-80); absent when none is offered. */
+  callback?: Texts;
 }
 
 /** A form without a decision: the answers were received. */
@@ -125,4 +129,34 @@ export async function submit(
     return { kind: 'limited', retryAfter: Number(response.headers.get('retry-after')) || 60 };
   }
   return { kind: 'unavailable' };
+}
+
+/** What became of a call-back number: kept, refused, a number already left, or not sent. */
+export type CallbackSent = 'kept' | 'invalid' | 'taken' | 'limited' | 'unavailable';
+
+/** Leaves a phone number for a call back on a decided request, with the consent ticked (DNK-80). */
+export async function leaveCallback(key: string, reference: string, phone: string): Promise<CallbackSent> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/forms/${encodeURIComponent(key)}/submissions/${encodeURIComponent(reference)}/callback`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, consent: true }),
+      },
+    );
+  } catch {
+    return 'unavailable';
+  }
+  if (response.ok) {
+    return 'kept';
+  }
+  if (response.status === 400) {
+    return 'invalid';
+  }
+  if (response.status === 409) {
+    return 'taken';
+  }
+  return response.status === 429 ? 'limited' : 'unavailable';
 }

@@ -1,5 +1,13 @@
 # Fieldkit by Donka
 
+[![CI](https://img.shields.io/github/actions/workflow/status/youmssi/fieldkit/ci.yml?branch=develop&label=CI)](https://github.com/youmssi/fieldkit/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/youmssi/fieldkit)](https://github.com/youmssi/fieldkit/releases)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-1d4f91)](LICENSE)
+[![Part of Donka](https://img.shields.io/badge/part%20of-Donka-1d4f91)](https://github.com/youmssi/donka)
+
+[Documentation](https://github.com/youmssi/donka-docs) · [Put a form online](docs/guides/put-a-form-online.md) ·
+[Deployment](docs/deployment.md) · [Limits](docs/limits.md) · [Security](SECURITY.md) · [Contributing](AGENTS.md)
+
 Step-by-step forms for anyone, in the spirit of Tally, with or without Donka. A form is a draft-07
 JSON Schema with `x-donka` hints (labels and help in English and French, choices, pages, result
 wording). It comes from one source:
@@ -12,9 +20,25 @@ wording). It comes from one source:
 
 Each submission gets a reference code. A Donka form is decided by the Runtime; any form can also
 send each submission to a **webhook**, signed. Form owners sign in to workspaces they share with
-colleagues; a visual editor and a responses table come next (DNK-97, DNK-98). The design is
+colleagues, build forms in a visual editor, read and export the responses, and give their portal
+their own domain and brand; a form moves to and from XLSForm. The design is
 [ADR-009](https://github.com/youmssi/donka/blob/develop/docs/adr/009-fieldkit-web-from-the-release-contract.md)
 and [ADR-010](https://github.com/youmssi/donka/blob/develop/docs/adr/010-fieldkit-stands-alone.md).
+
+## Quick start
+
+The image carries a demonstration form, so Fieldkit starts on its own:
+
+```bash
+docker run -p 8070:8070 \
+  -e FIELDKIT_FORMS='[{"key":"demo","file":"/app/examples/demo.json"}]' ghcr.io/youmssi/fieldkit:latest
+```
+
+Open http://localhost:8070. To see Fieldkit connected to Donka Studio and the Runtime, with a
+form drawn from a release, run the whole of Donka on your machine in two commands:
+[Donka on your machine](https://github.com/youmssi/donka/blob/develop/docs/local.md). A bank's
+deployment is in [docs/deployment.md](docs/deployment.md); security reports follow
+[SECURITY.md](SECURITY.md).
 
 ## Packages
 
@@ -37,6 +61,23 @@ publishes (`x-donka.form.result`): nothing else the decision returns reaches the
 Donka form's page leaves out identifying fields (`x-donka.identifier`); a file form asks every
 field.
 
+Every result is labelled non-binding: it is indicative, and the bank decides once the documents are
+checked. A release may publish an indicative cost with the result, read from one more output field
+that must be a number: `"cost": { "field": "loan.monthlyPayment", "label": { "en": …, "fr": … },
+"unit": { "en": "GNF", "fr": "GNF" } }` under `x-donka.form.result`. It is shown with a favourable
+or to-review result, never with an unfavourable one.
+
+Each request sent to Studio carries the result the applicant was shown (`outcome`) and, when the
+form asks for a branch, the answer that names it: `"branch": "applicant.branch"` under
+`x-donka.form` names that question. Studio files the request under that branch in its follow-up
+queue (DNK-81).
+
+With `"callback"` in `FIELDKIT_PORTAL`, the result of a Donka form filled by the applicant offers a
+call back: the applicant types a phone number and ticks that consent. `fieldkit-server` sends the
+number, the consent text and when it was ticked to Studio (`POST /api/v1/intake/callbacks`, with
+the same token as the request), once; it neither keeps nor logs the number. Studio keeps it with
+the request and erases it after `DONKA_INTAKE_CALLBACK_DAYS` unless a file is opened on it.
+
 A field with `x-donka.when` (`{ "field": "sector", "equals": "private" }`, or `"in": [ … ]`) is
 asked only while that earlier answer holds, and is required then; the contract states the same
 rule as a draft-07 `if`/`then` on its root's `allOf`, which Studio writes for a Donka form and you
@@ -55,7 +96,7 @@ never asked, and the answers to questions no longer asked are left out of what i
 | `FIELDKIT_LISTEN`                                           | Address and port                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `127.0.0.1:8070`                    |
 | `FIELDKIT_RATE_LIMIT`                                       | Submissions per client per minute                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `20`                                |
 | `FIELDKIT_TRUSTED_PROXIES`                                  | Proxies whose `X-Forwarded-For` names the client, comma-separated                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | none                                |
-| `FIELDKIT_PORTAL`                                           | `{"headline":{"en":"…","fr":"…"},"consent":{"en":"…","fr":"…"}}`: the portal's title, and the consent an applicant accepts before starting; no consent is asked when it is unset                                                                                                                                                                                                                                                                                                                                                         | none                                |
+| `FIELDKIT_PORTAL`                                           | `{"headline":{"en":"…","fr":"…"},"consent":{"en":"…","fr":"…"},"callback":{"en":"…","fr":"…"}}`: the portal's title, the consent an applicant accepts before starting (none is asked when unset), and the consent ticked to leave a number for a call back after the result (no call back is offered when unset)                                                                                                                                                                                                                         | none                                |
 | `FIELDKIT_PUBLIC_HOSTS`                                     | The domains the portal answers on, comma-separated (`forms.bank.example`); any other host gets a "no form here" page                                                                                                                                                                                                                                                                                                                                                                                                                     | any host                            |
 | `FIELDKIT_FREE_PLAN`                                        | `true` on a demo hosted on a free plan: the pages say the service sleeps when idle, so the first answer can take a minute                                                                                                                                                                                                                                                                                                                                                                                                                | `false`                             |
 | `FIELDKIT_CUSTOM_DOMAINS_TARGET`                            | Hosted Fieldkit: the name owners point their own domains at (`portals.fieldkit.example`); turns on the owners' domains (needs `FIELDKIT_DATABASE_URL`)                                                                                                                                                                                                                                                                                                                                                                                   | none                                |
@@ -65,6 +106,8 @@ never asked, and the answers to questions no longer asked are left out of what i
 | Route                               | Purpose                                                                                                                                                                                                                   |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/health`                   | Liveness                                                                                                                                                                                                                  |
+| `GET /health`, `GET /ready`         | Liveness, and readiness (the database, when accounts are on), as every Donka service answers them                                                                                                                         |
+| `GET /version`                      | `{"service": "fieldkit", "version": …}`                                                                                                                                                                                   |
 | `GET /api/forms`                    | The forms, with their title                                                                                                                                                                                               |
 | `GET /api/forms/{key}/contract`     | `{ contract, selfService, decides }`: the form's contract, whether its page leaves out identifying fields, and whether a decision answers it                                                                              |
 | `GET /api/forms/{key}/qr.svg`       | A QR code of the form's direct link, `https://<portal>/f/{key}`                                                                                                                                                           |
@@ -298,6 +341,12 @@ none. A submission without the consent the portal asks is refused (`400 consent_
 fails is retried after each wait of `FIELDKIT_WEBHOOK_RETRY_SECONDS`, every attempt is logged, and
 the respondent never waits for it. Deliveries under way are lost if the server stops; a form built
 in the editor keeps its responses in Fieldkit's own store.
+
+Every answer carries an `X-Request-Id` header: the caller's when it is letters, digits, `-` and `_`
+(64 at most), a new one otherwise. fieldkit-server passes it to the Runtime and to Studio, writes
+it in a JSON log line per request (method, route, status, duration), and adds it to error bodies,
+which keep `error` and also carry `code`, `message` and `requestId`. This follows the service
+standard Studio, the Runtime and the CLI share.
 
 ## The image
 
