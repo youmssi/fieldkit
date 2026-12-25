@@ -5,3 +5,6 @@ overrides:
   # fieldkit-server reads uploaded XLSForm workbooks (DNK-72), so it takes the patched release,
   # as Studio does.
   'exceljs>unzipper': 0.12.5
+  # exceljs asks uuid ^8.3.0; before 11.1.1 a buffer passed to v4 can be overrun
+  # (GHSA-w5hq-g745-h8pq). exceljs only calls v4(), which uuid 11 keeps in CommonJS.
+  'exceljs>uuid': 11.1.1
