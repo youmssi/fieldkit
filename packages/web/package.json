@@ -9,6 +9,7 @@
     "dev": "vite",
     "build": "vite build",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test"
   },
   "dependencies": {
@@ -37,6 +38,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "@vitest/coverage-v8": "5.1.2",
     "jsdom": "^31.3.0",
     "pg": "8.23.1",
     "tailwindcss": "^4.3.4",

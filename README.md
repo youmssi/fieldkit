@@ -118,7 +118,7 @@ Read [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) first. Storie
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm test        # every package; accounts tests need FIELDKIT_TEST_DATABASE_URL
+pnpm test:coverage   # every package, with a 70% line floor; accounts tests need FIELDKIT_TEST_DATABASE_URL
 pnpm lint && pnpm typecheck && pnpm format
 node scripts/check-links.mjs   # every relative link and heading of the Markdown pages
 ```

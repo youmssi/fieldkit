@@ -52,7 +52,7 @@ pnpm install --frozen-lockfile
 pnpm format
 pnpm lint
 pnpm typecheck
-pnpm test
+pnpm test:coverage   # the tests, each package held to a 70% line floor
 pnpm build
 pnpm --filter @donka/fieldkit-web test:e2e
 pnpm audit:security
