@@ -3,8 +3,8 @@ name: Images
 # Fieldkit's published image (DNK-93): ghcr.io/youmssi/fieldkit, fieldkit-server with the page.
 #
 # - Every push to develop publishes `edge` and `sha-<commit>`, for staging and demos.
-# - A release (run by hand with its version, from the tag `vX.Y.Z`) publishes `X.Y.Z`, `X.Y`
-#   and `latest`.
+# - A release (called by release.yml when release-please tags `vX.Y.Z`, or run by hand with its
+#   version) publishes `X.Y.Z`, `X.Y` and `latest`.
 #
 # Every image carries an SBOM and a provenance attestation, is scanned before it reaches the
 # registry, and is signed with cosign using the key pair whose public key is `cosign.pub` at the
@@ -19,10 +19,16 @@ name: Images
 on:
   push:
     branches: [develop]
+  workflow_call:
+    inputs:
+      version:
+        description: The release version, without the leading v (e.g. 1.0.0).
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       version:
-        description: Publish this release from its tag (e.g. 1.0.0).
+        description: Publish this release again from its tag (e.g. 1.0.0).
         required: true
         type: string
 

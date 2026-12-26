@@ -1,6 +1,6 @@
 # Deploying Fieldkit for a bank
 
-Fieldkit runs as one container, `ghcr.io/youmssi/fieldkit` ([The image](../README.md#the-image)),
+Fieldkit runs as one container, `ghcr.io/youmssi/fieldkit` ([The image](image.md)),
 next to Donka's Runtime and Studio. A bank chooses one of two network layouts:
 
 - **public portal**: applicants answer from the internet, and branch agents may use the same
@@ -114,7 +114,7 @@ FIELDKIT_AUTH_SECRET_FILE=/run/secrets/auth-secret
 
 ## Before going live
 
-1. Verify the image's signature with `cosign verify` ([The image](../README.md#the-image)).
+1. Verify the image's signature with `cosign verify` ([The image](image.md)).
 2. In Studio, issue a Runtime token for the forms' environment, and a decision-log token for
    `FIELDKIT_STUDIO_TOKEN` (**Runtimes**).
 3. Create the agents' workspace and invite the agents; each turns on the second step under

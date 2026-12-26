@@ -12,7 +12,7 @@ import { Input } from '@donka/fieldkit-ui/components/input';
 import QRCode from 'qrcode';
 import { useState, type SyntheticEvent } from 'react';
 
-import { auth } from './account.tsx';
+import { auth } from './account/shared.tsx';
 import { Notice } from './editor.tsx';
 
 const WORDS = {
