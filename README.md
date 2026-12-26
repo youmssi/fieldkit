@@ -29,16 +29,18 @@
 
 ## Introduction
 
-Fieldkit puts a form online in the spirit of Tally: one question per screen or in pages, in
-English and French, with a reference code for every submission. A form is a draft-07 JSON Schema
-with `x-donka` hints (labels and help, choices, pages, result wording), and it comes from one
-source:
+Fieldkit is a form tool that stands on its own. It puts a form online in the spirit of Tally: one
+question per screen or in pages, in English and French, with a reference code for every
+submission, responses to read and export, and a webhook to your own system. Form owners sign in,
+share workspaces and build forms in a visual editor. A form is a draft-07 JSON Schema with
+`x-donka` hints (labels and help, choices, pages, result wording), so it needs no other service.
 
-- a **JSON Schema file** you write, for a form that needs no Donka at all;
-- a **release published in [Donka Studio](https://github.com/youmssi/donka)**: Fieldkit reads the
-  release's input contract, so the questionnaire has the same fields, bounds and allowed values the
-  [Donka Runtime](https://github.com/youmssi/donka-runtime) enforces, and nothing is configured
-  twice.
+Fieldkit can also be a client of [Donka](https://github.com/youmssi/donka), the business rules
+management system. A form can then come from a release published in
+[Donka Studio](https://github.com/youmssi/donka): Fieldkit reads the release's input contract, so
+the questionnaire has the same fields, bounds and allowed values the
+[Donka Runtime](https://github.com/youmssi/donka-runtime) enforces, the Runtime decides each
+submission, and the request can go to Studio's follow-up queue. Nothing is configured twice.
 
 The design is
 [ADR-009](https://github.com/youmssi/donka/blob/develop/docs/adr/009-fieldkit-web-from-the-release-contract.md)
@@ -61,17 +63,26 @@ and [ADR-010](https://github.com/youmssi/donka/blob/develop/docs/adr/010-fieldki
 - **Follow-up in Studio**: requests a Runtime answered go to Studio's follow-up queue, with an
   optional call back the applicant agrees to
 
-## How it fits
+## How Fieldkit fits
 
-```
-Respondent ──▶ Fieldkit page ──▶ fieldkit-server ──evaluate──▶ Donka Runtime
-                                      │    │
-                                      │    └──▶ webhook (your system, signed)
-                                      ▼
-                         Donka Studio follow-up queue
-```
+On its own, Fieldkit needs only its server and, for workspaces, PostgreSQL. Connected to Donka,
+the same form reads its questions from a Studio release and gets its answer from the Runtime.
 
-Fieldkit also runs entirely on its own, with a file form and no Donka service.
+```mermaid
+flowchart LR
+    respondent["Respondent"] --> page
+    subgraph fieldkit["Fieldkit · this repository"]
+        page["Form page<br/>fieldkit-web"] --> server["fieldkit-server"]
+        editor["Visual editor<br/>and workspaces"] --> server
+        server --> db[("PostgreSQL<br/>workspaces, responses")]
+    end
+    file["JSON Schema file"] -- "form on its own" --> server
+    server -- "signed webhook" --> yours["Your system"]
+    studio["Donka Studio<br/>(optional)"] -- "release input contract" --> server
+    server -- "evaluate" --> runtime["Donka Runtime<br/>(optional)"]
+    server -- "follow-up request" --> studio
+    style fieldkit fill:#e8eef7,stroke:#1d4f91,stroke-width:2px
+```
 
 ## Quick start
 
@@ -95,6 +106,17 @@ drawn from a release, run the whole of Donka on your machine in two commands:
 | `@donka/fieldkit-react`  | The form a respondent fills, one question per screen or in pages, in English or French               |
 | `@donka/fieldkit-server` | Serves the page and contracts, checks answers, asks the Runtime, delivers webhooks                   |
 | `@donka/fieldkit-web`    | The page a respondent opens: the form step by step, then the result or a thank-you, with a reference |
+
+## Stack
+
+| Part      | Technology                                                                                 |
+| --------- | ------------------------------------------------------------------------------------------ |
+| Language  | TypeScript, Node.js 22.18 or later, a pnpm workspace                                       |
+| Server    | Hono on Node, Ajv for JSON Schema, PostgreSQL (pg), nodemailer, ExcelJS for XLSForm        |
+| Accounts  | Better Auth, passwords hashed with Argon2                                                  |
+| Web pages | React 19, Vite 8, TanStack Form, Tailwind CSS 4, shadcn/ui on Radix, dnd-kit in the editor |
+| Image     | One container, signed with cosign                                                          |
+| Tests     | Vitest with a 70% line floor, Playwright browser journeys                                  |
 
 ## Documentation
 
